@@ -371,6 +371,19 @@ async function cli_checkup(file: string): Promise<void> {
     }
     const at = m[1].startsWith("/") ? m[1]
       : path.join(path.dirname(file), m[1]);
+    // checkup parses its own header, so it must enforce the loader's import
+    // rules before it reads or echoes anything. Only plain-name paths ending
+    // in .bend may pass; a symlink whose real target left .bend fails too.
+    const names = /^(\/|(\.\.\/)*)([A-Za-z_][\w-]*\/)*[A-Za-z_][\w-]*$/;
+    const shown = m[1].replace(/^\.\//, "").slice(0, -5)
+      .replace(/^0x[0-9a-f]+\//, "");
+    if (!m[1].endsWith(".bend") || !names.test(shown)
+      || !path_real(at).endsWith(".bend")) {
+      cli_say(2, "Error:\n- expected : an import of a .bend file"
+        + "\n- observed : '" + m[1] + "'\n");
+      bad = true;
+      continue;
+    }
     cli_say(1, "--- " + m[1] + " ---\n");
     let code = 1;
     try {
