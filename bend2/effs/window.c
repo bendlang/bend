@@ -547,6 +547,8 @@ static inline void window_focus(WinQueue* q, bool on) {
   BOOL           grab;
   BOOL           eraser;
   CGSize         draw_size;
+  CGSize         points;
+  u32            image_scale;
 #ifdef CID(Window.fullscreen)
   NSUInteger     full_style;
   NSUInteger     full_behavior;
@@ -812,8 +814,9 @@ static inline void window_focus(WinQueue* q, bool on) {
     return;
   }
   NSPoint p = [self px:v];
+  CGFloat s = ev.hasPreciseScrollingDeltas ? image_scale : 1;
   window_push(&q, CID(Scroll), f32_rewrap(p.x), f32_rewrap(p.y),
-    f32_rewrap(ev.scrollingDeltaX), f32_rewrap(ev.scrollingDeltaY));
+    f32_rewrap(ev.scrollingDeltaX * s), f32_rewrap(ev.scrollingDeltaY * s));
 }
 
 // Window.grab sets this by key: the cursor is hidden and held at the
@@ -1005,6 +1008,8 @@ static u32 window_make(const char* title, u32 w, u32 h, intptr_t* out,
     BendView* view = [[BendView alloc] initWithFrame:win.contentLayoutRect];
     view->flags = NSEvent.modifierFlags;
     view->draw_size = CGSizeMake(w, h);
+    view->points = CGSizeMake(w, h);
+    view->image_scale = 1;
 #ifdef CID(Window.fullscreen)
     view->full_style = win.styleMask;
     view->full_behavior = win.collectionBehavior;
@@ -2070,6 +2075,50 @@ Term window_fullscreen_run(Env e, Term* f, IoWork* w) {
 
 static void __attribute__((constructor)) window_fullscreen_use(void) {
   io_eff(CID(Window.fullscreen), window_fullscreen_run);
+}
+
+#endif
+
+#ifdef CID(Window.scale)
+
+#ifdef __OBJC__
+
+// On, the image takes the display's pixels: the window's size in points
+// times the screen's backing scale, unless that passes Metal's 16384. A
+// program may ask every frame: an unchanged size keeps the drawables.
+static u32 window_scale(intptr_t at, bool on) {
+  NSWindow* win  = (__bridge NSWindow*)(void*)at;
+  BendView* view = (BendView*)win.contentView;
+  CGSize    pt   = view->points;
+  u32       s    = on ? (u32)fmax(1, lround(win.backingScaleFactor)) : 1;
+  if (pt.width * s > 16384 || pt.height * s > 16384) {
+    s = 1;
+  }
+  view->image_scale = s;
+  view->draw_size = CGSizeMake(pt.width * s, pt.height * s);
+  CAMetalLayer* layer = (CAMetalLayer*)view.layer;
+  if (!CGSizeEqualToSize(layer.drawableSize, view->draw_size)) {
+    layer.drawableSize = view->draw_size;
+  }
+  return s;
+}
+
+#else
+
+// X11 has no backing scale: a window's pixels are the display's.
+static u32 window_scale(intptr_t at, bool on) {
+  return 1;
+}
+
+#endif
+
+Term window_scale_run(Env e, Term* f, IoWork* w) {
+  u32 s = window_scale((intptr_t)io_hand_v(f[0]), term_aux(f[1]) == CID(True));
+  return io_tup(e, f[0], (Term)s);
+}
+
+static void __attribute__((constructor)) window_scale_use(void) {
+  io_eff(CID(Window.scale), window_scale_run);
 }
 
 #endif
