@@ -814,7 +814,7 @@ static inline void window_focus(WinQueue* q, bool on) {
     return;
   }
   NSPoint p = [self px:v];
-  CGFloat s = ev.hasPreciseScrollingDeltas ? image_scale : 1;
+  CGFloat s = image_scale;
   window_push(&q, CID(Scroll), f32_rewrap(p.x), f32_rewrap(p.y),
     f32_rewrap(ev.scrollingDeltaX * s), f32_rewrap(ev.scrollingDeltaY * s));
 }

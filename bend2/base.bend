@@ -589,7 +589,7 @@ def Window.fullscreen(window: Window, on: Bool) ->
 
 # The window's image pixels per point. On, the image takes the display's
 # own pixels, width x s by height x s for the answer s (2 on a Retina
-# display), and Press, Move, Look and a trackpad's Scroll come in them;
+# display), and Press, Move, Look and Scroll's deltas come in them;
 # off, s is 1, as Window.open makes it. A window moved to a display of
 # another scale keeps its image's size, resampled, until asked again. X11
 # and the JS lane answer 1.
