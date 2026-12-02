@@ -548,7 +548,6 @@ static inline void window_focus(WinQueue* q, bool on) {
   BOOL           eraser;
   CGSize         draw_size;
   CGSize         points;
-  u32            image_scale;
 #ifdef CID(Window.fullscreen)
   NSUInteger     full_style;
   NSUInteger     full_behavior;
@@ -814,9 +813,10 @@ static inline void window_focus(WinQueue* q, bool on) {
     return;
   }
   NSPoint p = [self px:v];
-  CGFloat s = image_scale;
+  NSSize  s = [self imageRect].size;
   window_push(&q, CID(Scroll), f32_rewrap(p.x), f32_rewrap(p.y),
-    f32_rewrap(ev.scrollingDeltaX * s), f32_rewrap(ev.scrollingDeltaY * s));
+    f32_rewrap(ev.scrollingDeltaX * draw_size.width / s.width),
+    f32_rewrap(ev.scrollingDeltaY * draw_size.height / s.height));
 }
 
 // Window.grab sets this by key: the cursor is hidden and held at the
@@ -1009,7 +1009,6 @@ static u32 window_make(const char* title, u32 w, u32 h, intptr_t* out,
     view->flags = NSEvent.modifierFlags;
     view->draw_size = CGSizeMake(w, h);
     view->points = CGSizeMake(w, h);
-    view->image_scale = 1;
 #ifdef CID(Window.fullscreen)
     view->full_style = win.styleMask;
     view->full_behavior = win.collectionBehavior;
@@ -2094,7 +2093,6 @@ static u32 window_scale(intptr_t at, bool on) {
   if (pt.width * s > 16384 || pt.height * s > 16384) {
     s = 1;
   }
-  view->image_scale = s;
   view->draw_size = CGSizeMake(pt.width * s, pt.height * s);
   CAMetalLayer* layer = (CAMetalLayer*)view.layer;
   if (!CGSizeEqualToSize(layer.drawableSize, view->draw_size)) {

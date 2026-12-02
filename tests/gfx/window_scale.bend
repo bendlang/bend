@@ -1,10 +1,15 @@
 # Window.scale(window, True) gives the image the display's pixels: the
 # drawable becomes the window's points times the answer, and False brings
-# it back to 1. On X11 the answer is 1. With no display, Window.open fails
-# with ENOTSUP and the lines still read True.
+# it back to 1. The answer is the window's own backing scale, 1 on X11.
+# With no display, Window.open fails with ENOTSUP and the lines still read
+# True.
 import Base
 
 def drawn(window: Window) -> IO(Window & U32):
+  import "./window_scale.c"
+  import "./window_scale.js"
+
+def backing(window: Window) -> IO(Window & U32):
   import "./window_scale.c"
   import "./window_scale.js"
 
@@ -26,9 +31,11 @@ def on(sized: Window & U32) -> IO(Unit):
     frame : Window & Image & List<Event> <- Window.frame(window, Pix{0})
     pair : Window & U32 <- drawn(Pair.fst(Window, Image & List<Event>, frame))
     same(pair, (64 * s : U32), w => ok => do IO<Unit>:
-      u : Unit <- IO.print(Bool.show((0 < s : U32) && (s < 4 : U32) && ok))
-      back : Window & U32 <- Window.scale(w, False{})
-      off(back))
+      real : Window & U32 <- backing(w)
+      same(real, s, v => eq => do IO<Unit>:
+        u : Unit <- IO.print(Bool.show(ok && eq))
+        back : Window & U32 <- Window.scale(v, False{})
+        off(back)))
 
 def opened(result: Result<&1, &1, U32 & String, Window>) -> IO(Unit):
   match result:
