@@ -814,9 +814,12 @@ static inline void window_focus(WinQueue* q, bool on) {
   }
   NSPoint p = [self px:v];
   NSSize  s = [self imageRect].size;
+  // a trackpad's deltas are points, the image's units as Look's; a wheel's
+  // are notches
+  CGFloat kx = ev.hasPreciseScrollingDeltas ? draw_size.width / s.width : 1;
+  CGFloat ky = ev.hasPreciseScrollingDeltas ? draw_size.height / s.height : 1;
   window_push(&q, CID(Scroll), f32_rewrap(p.x), f32_rewrap(p.y),
-    f32_rewrap(ev.scrollingDeltaX * draw_size.width / s.width),
-    f32_rewrap(ev.scrollingDeltaY * draw_size.height / s.height));
+    f32_rewrap(ev.scrollingDeltaX * kx), f32_rewrap(ev.scrollingDeltaY * ky));
 }
 
 // Window.grab sets this by key: the cursor is hidden and held at the
