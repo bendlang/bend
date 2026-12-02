@@ -341,8 +341,18 @@ async function cli_file(args: string[]): Promise<void> {
           + " directory");
       }
     }
+    let c = "";
+    if (outs.some((out) => !/\.(mjs|c?js|bendtt)$/.test(out))) {
+      const includes = new Set<string>();
+      c = Comp.compile_book(book, includes);
+      for (const at of outputs.keys()) {
+        if (output_conflicts(at, includes)) {
+          cli_fail("-o " + at + " is a file the program reads, or a directory");
+        }
+      }
+    }
     for (const out of outs) {
-      cli_emit(book, out);
+      cli_emit(book, out, c);
     }
   } catch (e) {
     cli_say(2, book_err(e, seen) + "\n");
@@ -410,13 +420,13 @@ function output_conflicts(out: string, ins: Set<string>): boolean {
     || [...ins].some((input) => same_file(at, input))));
 }
 
-function cli_emit(book: Bend.Book, out: string): void {
+function cli_emit(book: Bend.Book, out: string, c: string): void {
   if (out.endsWith(".mjs")) {
     fs.writeFileSync(out, Comp.js_lib(book, true));
   } else if (/\.c?js$/.test(out)) {
     fs.writeFileSync(out, Comp.js_book(book));
   } else if (out.endsWith(".c")) {
-    fs.writeFileSync(out, Comp.compile_book(book));
+    fs.writeFileSync(out, c);
   } else if (out.endsWith(".bendtt")) {
     const oos = Safe.safe_emit(book, out);
     if (oos.length !== 0) {
@@ -425,10 +435,10 @@ function cli_emit(book: Bend.Book, out: string): void {
   } else {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bend-"));
     try {
-      const c = path.join(dir, path.basename(out) + ".c");
-      fs.writeFileSync(c, Comp.compile_book(book));
+      const file = path.join(dir, path.basename(out) + ".c");
+      fs.writeFileSync(file, c);
       Bun.gc(true);
-      cli_build(out, c);
+      cli_build(out, file);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
