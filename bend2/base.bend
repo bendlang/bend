@@ -587,6 +587,17 @@ def Window.fullscreen(window: Window, on: Bool) ->
   import "./effs/window.c"
   import "./effs/window_fullscreen.js"
 
+# The window's image pixels per point. On, the image takes the display's
+# own pixels, width x s by height x s for the answer s (2 on a Retina
+# display), and Press, Move, Look, Scroll's position and a trackpad's
+# Scroll deltas come in them (a wheel's stay notches); off, s is 1, as
+# Window.open makes it. A window moved to a display of another scale, or
+# made fullscreen, keeps its image's size, resampled, until asked again. An
+# image that would pass 16384 a side answers 1, as do X11 and the JS lane.
+def Window.scale(window: Window, on: Bool) -> IO(Window & U32):
+  import "./effs/window.c"
+  import "./effs/window_scale.js"
+
 def Window.close(window: Window) -> IO(Unit):
   import "./effs/window.c"
   import "./effs/window_close.js"
