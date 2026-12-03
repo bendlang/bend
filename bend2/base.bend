@@ -571,6 +571,13 @@ def Window.set_title(window: Window, title: String) -> IO(Window):
   import "./effs/window.c"
   import "./effs/window_set_title.js"
 
+# The text becomes the clipboard's one content. Fail with ENOTSUP on X11
+# and in the JS lane, which do not write it.
+def Window.copy(window: Window, text: String) ->
+  IO(Window & Result<&1, &1, U32 & String, Unit>):
+  import "./effs/window.c"
+  import "./effs/window_copy.js"
+
 # While grabbed, the cursor is hidden and held, and the mouse's motion
 # comes as Look deltas instead of Move; losing focus releases it.
 def Window.grab(window: Window, on: Bool) -> IO(Window):
