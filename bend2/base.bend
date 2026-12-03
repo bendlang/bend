@@ -215,6 +215,13 @@ def IO.get_env(name: String) -> IO(Result<&1, &1, U32 & String, String>):
   import "./effs/get_env.c"
   import "./effs/get_env.js"
 
+# The computer's time zone by its name in the tz database ("America/Sao_Paulo"):
+# TZ when it is set, the system's own otherwise. Fail (ENOENT) when there is
+# no name to give: TZ holds a rule ("<-03>3"), or the system does not say.
+def IO.zone() -> IO(Result<&1, &1, U32 & String, String>):
+  import "./effs/zone.c"
+  import "./effs/zone.js"
+
 # The command line, less the runtime's own options: the program as invoked
 # (the binary, the JS file or the .bend file), then its arguments.
 def IO.args() -> IO(List<String>):
