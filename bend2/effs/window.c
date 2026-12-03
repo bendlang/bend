@@ -2195,6 +2195,51 @@ static void __attribute__((constructor)) window_scale_use(void) {
 
 #endif
 
+#ifdef CID(Window.paste)
+
+#ifdef __OBJC__
+
+// The general pasteboard's text as UTF-8: at most max bytes, less the bytes
+// of a character the cut would split.
+static Term window_paste(Env e, u64 max) {
+  @autoreleasepool {
+    NSString* text = [NSPasteboard.generalPasteboard
+      stringForType:NSPasteboardTypeString];
+    NSData*   data = [text dataUsingEncoding:NSUTF8StringEncoding
+      allowLossyConversion:YES];
+    if (data == nil || data.length == 0) {
+      return io_fail(e, ENOENT, "Window.paste: the clipboard holds no text");
+    }
+    const uint8_t* p = data.bytes;
+    u64            n = data.length;
+    if (n > max) {
+      n = max;
+      while (n > 0 && (p[n] & 0xC0) == 0x80) {
+        n -= 1;
+      }
+    }
+    return io_done(e, io_str(e, (const char*)p, n));
+  }
+}
+
+#else
+
+static Term window_paste(Env e, u64 max) {
+  return io_fail(e, ENOTSUP, "Window.paste: only the Mac's window reads the clipboard");
+}
+
+#endif
+
+Term window_paste_run(Env e, Term* f, IoWork* w) {
+  return io_tup(e, f[0], window_paste(e, (u32)f[1]));
+}
+
+static void __attribute__((constructor)) window_paste_use(void) {
+  io_eff(CID(Window.paste), window_paste_run);
+}
+
+#endif
+
 #ifdef CID(Window.grab)
 
 #ifdef __OBJC__
