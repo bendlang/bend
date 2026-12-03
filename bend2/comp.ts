@@ -1106,23 +1106,25 @@ function flat_of(k: Name): boolean {
 // Io
 // ==
 
-function io_base(book: Bend.Book, t: HTerm): HTerm[] | null {
+function io_base(book: Bend.Book, t: HTerm, mod = false): HTerm | null {
   const io = book.tlds.IO;
   if (io?.$ !== "Def" || !io.b) {
     return null;
   }
-  const [h, xs] = Bend.term_unapply(Bend.term_wnf({ ...book, tlds:
-    Object.assign(Object.create(book.tlds), { IO: { ...io, v: null } }) }, t));
-  return h.$ === "Ref" && h.k === "IO" ? xs : null;
+  book = { ...book, tlds:
+    Object.assign(Object.create(book.tlds), { IO: { ...io, v: null } }) };
+  const ret = mod ? Bend.tele_unbind(book, t).ret : Bend.term_wnf(book, t);
+  return ret.$ === "App"
+    && ret.f.$ === "Ref" && ret.f.k === "IO" ? ret.x : null;
 }
 
 export function io_type(book: Bend.Book): HTerm | null {
   const main = book.tlds.main;
-  const xs = main?.$ === "Def" ? io_base(book, main.T) : null;
-  if (xs && def_foreign(main)) {
+  const type = main?.$ === "Def" ? io_base(book, main.T) : null;
+  if (type && def_foreign(main)) {
     die("main must be a filled def: a foreign main cannot anchor IO");
   }
-  return xs?.length === 1 ? xs[0] : null;
+  return type;
 }
 
 export function io_run(book: Bend.Book, args: string[]): number {
@@ -3089,8 +3091,8 @@ export function js_lib(book: Bend.Book, mod = false): string {
   FL = file_new(book, true);
   const outs = !mod ? null : [...new Set(FL.book.order)].filter((k) => {
     const t = tld_of(k);
-    return done_live(t) && !t.b && t.x === 0 && io_base(FL.book, t.T) === null
-      && !k.includes(":");
+    return done_live(t) && !t.b && t.x === 0 && !k.includes(":")
+      && !io_base(FL.book, t.T, true);
   });
   file_book(outs ?? ["main"]);
   for (const [k, def] of done_defs(fun_runs)) {
