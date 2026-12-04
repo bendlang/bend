@@ -209,7 +209,7 @@ const OPERATIONS: Record<string, Intr> = Object.setPrototypeOf({
     C:  ["($1 == 0 ? 0 : $0 / $1)", "($1 == 0 ? $0 : $0 % $1)"],
     JS: "nat_divmod($0, $1)",
   },
-  ...tpl_ops("Bool.", "or:|:|| xor:^:!==", "(($0) $o ($1))", "($0 $o $1)"),
+  ...tpl_ops("Bool.", "or:|:|| xor:^:!==", "($0 $o $1)"),
   "String.append": { JS: "($0 + $1)" },
   "String.contains": { JS: "string_contains($0, $1)" },
   "String.eq": { JS: "($0 === $1)" },
@@ -2068,20 +2068,20 @@ function emit_spin(sc: Scope, ck: Spine): Val {
   const k = ck.k!;
   const { lays, ret } = fun_of(k);
   const ws = emit_args(sc, ck).flatMap((v) => v.ws);
-  const name = emit_native(sc, k);
+  const name = ck.tld?.b && k === "Bool.and" ? null : emit_native(sc, k);
   const o = name_local(sc, "o");
-  const out = val_new(ret.ks.map((kd, j) =>
-    `${kd === "w32" ? "(u32)" : ""}${o}[${j}]`), ret);
-  out.ws.forEach((w) => FL.locals.set(w, "o"));
-  file_push(sc, `Term ${o}[${out.ws.length}];`);
+  const out = ret.ks.map((kd, j) =>
+    `${kd === "w32" ? "(u32)" : ""}${o}[${j}]`);
+  out.forEach((w) => FL.locals.set(w, "o"));
   const ks = lays.flatMap((l) => l.ks);
   const xs = ws.flatMap((w, i) => !arr_q(ks[i]) ? [w]
     : [w = emit_alias(sc, w, "a"), arr_loc(sc, w)]);
-  block(sc, `if (${name}(${["e", o, ...xs].join(", ")}) == 0) {`, () =>
-    file_push(sc, "return 0;"));
+  file_push(sc, `Term ${o}[${out.length}];`, name
+    ? `if (${name}(${["e", o, ...xs].join(", ")}) == 0) return 0;`
+    : `${o}[0] = ${ws.join(" & ")};`);
   bind_dead(sc, sc.rest,
     ck.xs.map(term_strip).filter((x) => x.$ === "Var").map(probe_of));
-  return out;
+  return val_new(out, ret);
 }
 
 // A foreign def's last parameter, past its live ones, is its continuation k.
