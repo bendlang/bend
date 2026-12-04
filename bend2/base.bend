@@ -598,6 +598,17 @@ def Window.scale(window: Window, on: Bool) -> IO(Window & U32):
   import "./effs/window.c"
   import "./effs/window_scale.js"
 
+# The window's title bar. Off, the bar draws nothing but its close,
+# minimize and zoom buttons, and the image takes the whole window, under
+# them: the window keeps its top left corner and the image its size, so
+# the window gets shorter by the bar. The strip the bar took still drags
+# the window, and its presses still come. On, as Window.open makes it. X11
+# leaves the bar to the window manager, so there and on the JS lane the
+# window stays as it is.
+def Window.titlebar(window: Window, on: Bool) -> IO(Window):
+  import "./effs/window.c"
+  import "./effs/window_titlebar.js"
+
 def Window.close(window: Window) -> IO(Unit):
   import "./effs/window.c"
   import "./effs/window_close.js"
