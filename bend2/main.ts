@@ -646,12 +646,43 @@ async function cli_bundle(page: string, dir: string): Promise<void> {
     if (same_file(path.join(dir, path.basename(entry)), entry)) {
       cli_fail("-o " + dir + " would overwrite the page");
     }
+    // Non-.bend specifiers reach Bun's asset loader, which copies whatever it
+    // resolves into the publishable output. Confine file imports to the page's
+    // real directory; realpath catches links out of it, including links in
+    // node_modules. Real .bend modules outside the page are compiled by PLUGIN,
+    // not copied as assets, so they stay available.
+    const root = path.dirname(entry);
+    const confine: BunPlugin = {
+      name: "bend confine",
+      setup(build) {
+        build.onResolve({ filter: /.*/ }, (a) => {
+          if (a.kind === "entry-point-build" || a.kind === "entry-point"
+            || a.namespace !== "file") return;
+          let at: string;
+          try {
+            at = Bun.resolveSync(a.path, a.resolveDir || root);
+          } catch {
+            return; // an unresolvable import is Bun's error to report
+          }
+          const real = path_real(at);
+          const rel = path.relative(root, real);
+          if (rel === ".." || rel.startsWith(".." + path.sep)
+            || path.isAbsolute(rel)) {
+            if (at.endsWith(".bend") && real.endsWith(".bend")) {
+              return; // compiled by PLUGIN, not copied by Bun's asset loader
+            }
+            cli_fail("bundle import " + JSON.stringify(a.path)
+              + " is outside the page directory");
+          }
+        });
+      },
+    };
     const out = await Bun.build({
       entrypoints: [entry],
       outdir: dir,
       target: "browser",
       minify: true,
-      plugins: [inline, PLUGIN],
+      plugins: [inline, PLUGIN, confine],
     });
     for (const a of out.outputs) {
       cli_say(1, a.path + " (" + (a.size / 1024).toFixed(1) + "kb)\n");
