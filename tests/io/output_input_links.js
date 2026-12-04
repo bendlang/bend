@@ -9,10 +9,11 @@ function output_input_links() {
     ["main.bend", 'import Base\nimport ./lib.bend as Lib\n'
       + 'def Probe.value() -> IO(U32):\n'
       + '  import "./effect.js"\n  import "./effect.c"\n'
-      + 'def main() -> U32:\n  Lib.value()\n'],
+      + 'def main() -> IO(Unit):\n  do IO<Unit>:\n'
+      + '    n : U32 <- Probe.value()\n    IO.print(U32.show(U32.add(n, Lib.value())))\n'],
     ["lib.bend", "import Base\ndef value() -> U32:\n  42\n"],
-    ["effect.js", "io_eff(CID(Probe.value), () => 42);\n"],
-    ["effect.c", "// Foreign input.\n"],
+    ["effect.js", "io_eff(CID(Probe.value), () => 0);\n"],
+    ["effect.c", '#include "helper.c"\n'],
   ].map(([name, text]) => [path.join(dir, name), text]));
   const main = path.join(dir, "main.bend");
   const options = { encoding: "utf8", timeout: 4000,
@@ -71,6 +72,15 @@ function output_input_links() {
       }
       code++;
     }
+    const header = path.join(dir, "helper.c");
+    const header_alias = path.join(dir, "alias.c");
+    const header_text = "// Local include.\n";
+    fs.writeFileSync(header, header_text);
+    inputs.set(header, header_text);
+    fs.linkSync(header, header_alias);
+    if (!rejects(build(ok, header_alias), "is a file the program reads")
+      || fs.existsSync(ok)) return code;
+    code++;
     if (build(ok).status !== 0 || !intact()) return code;
     const run = child.spawnSync(process.execPath, [ok], options);
     if (run.status !== 0 || run.stdout.trim() !== "42") return code;
