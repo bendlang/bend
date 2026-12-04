@@ -1,6 +1,8 @@
 .tmp/
 .claude/
-.agents/
+.agents/*
+!.agents/plugins/
+!.agents/plugins/**
 node_modules/
 *.tgz
 *.bendtt

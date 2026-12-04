@@ -1,0 +1,20 @@
+{
+  "name": "bend",
+  "interface": {
+    "displayName": "Bend"
+  },
+  "plugins": [
+    {
+      "name": "bend",
+      "source": {
+        "source": "local",
+        "path": "./plugins/bend"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Developer Tools"
+    }
+  ]
+}
