@@ -2528,7 +2528,7 @@ function row_val(sc: Scope, s: HTerm, ty: HTerm | null): Cell | null {
   const m = term_spine(s);
   const js = m.t.$ === "Ref" ? intr_of(m.t.k)?.JS : undefined;
   const xs = m.args.map((a) => row_val(sc, row_term(sc, a), null));
-  // an op's JS runs here if it calls nothing past EXACT
+  // Run only JS intrinsics over EXACT.
   return js === undefined || xs.includes(null)
     || /\b(?!fround\(|imul\()\w+\(/.test(js) ? null
     : memo(ROWS, js, () => Function("Math", "$0", "$1", "$2", "$3",
@@ -2610,8 +2610,7 @@ function emit_match(sc: Scope, x: Of<"Mat"> | Of<"Efq">,
   sc.spares.splice(0);
 }
 
-// Arms that each open with their one alloc, of one class and in no inner
-// block, share one allocation made first: their stores become selects.
+// Branches with one matching first allocation share it; stores become selects.
 function emit_chain(sc: Scope, arms: [string, () => void][]): void {
   if (arms.length === 1) {
     return arms[0][1]();
@@ -2640,19 +2639,14 @@ function emit_chain(sc: Scope, arms: [string, () => void][]): void {
   }
 }
 
-// Compile
-// =======
-
-// Hand-written C and JS name ids as CID(k) and FID(k): k in the source's
-// namespace, else as is. effect_src first splices C backslash-newlines, as
-// C does in comments, which end at a line break.
+// Rewrite foreign-source IDs; effect_src splices C continuations first.
 
 const ID_WORDS = /\/\/.*|\/\*[^]*?\*\/|"(?:\\[^]|[^"\\\n])*"|'(?:\\[^]|[^'\\\n])*'|`(?:\\[^]|[^`\\])*`|(?<![$\u200c\u200d\p{ID_Continue}])([CF]ID)\(([\w./~-]+)\)/gu;
 const ID_C = RegExp(ID_WORDS.source.replace(".", "[^\\r\\n]"), "gu");
 
 function c_ids(src: string, m = "", use?: (p: string, k: Name) => void): string {
-  return src.replace(FL.js ? ID_WORDS : ID_C, (t, p, k, at) => {
-    // '#' starts a private JS name; C's ## may paste an ID macro.
+  const out = src.replace(FL.js ? ID_WORDS : ID_C, (t, p, k, at) => {
+    // Skip private JS names and C's token-pasted IDs.
     if (!p || (FL.js && src[at - 1] === "#")) {
       return t;
     }
@@ -2666,6 +2660,17 @@ function c_ids(src: string, m = "", use?: (p: string, k: Name) => void): string 
     return FL.js ? JSON.stringify(p === "CID" && q in FL.book.ctrs
       ? js_tag(q) : q) : name_id(p + "_", q);
   });
+  return !FL.js && m && !use ? c_guards(out, m) : out;
+}
+
+function c_guards(src: string, m: string): string {
+  const ids = [...Object.keys(FL.book.ctrs), ...Object.keys(FL.book.tlds)];
+  return src.replace(/^([ \t]*#[ \t]*(?:ifdef|ifndef|if|elif)\b.*)$/gm, l =>
+    l.replace(/\b([CF]ID)_(\w+)/g, (w, p, id) => {
+      const q = ids.find(x => x.startsWith(m + ":")
+        && name_clean(x.slice(m.length + 1)) === id);
+      return q ? name_id(p + "_", q) : w;
+    }));
 }
 
 function effect_src(k: Name, tld: Bend.Def & { i: string[] }): void {
@@ -2691,13 +2696,9 @@ function effect_src(k: Name, tld: Bend.Def & { i: string[] }): void {
   }
 }
 
-// C
-// -
-
-// A segment may fork if one it reaches does; Clo~apply reaches every
-// closure. The device holds what bangs reach (every closure, if a bang may
-// take one). rp pads the host's twelfth slot, freeing rax for the tail call.
-// WL_LOAD is a ladder: clang is O(n^2) on a fallthrough switch.
+// A segment may fork through reachable calls; devices keep reachable bangs.
+// rp pads the host slot for tail calls. WL_LOAD avoids clang's quadratic
+// fallthrough switches.
 
 function c_units(): Unit[] {
   for (const [k, tld] of [...done_defs().reverse(),
