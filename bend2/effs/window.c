@@ -880,9 +880,16 @@ static inline void window_focus(WinQueue* q, bool on) {
   full_busy = NO;
   full_started = NO;
   if (!(self.window.styleMask & NSWindowStyleMaskFullScreen)) {
+#ifdef CID(Window.titlebar)
+    NSRect old = self.window.frame;
+#endif
     self.window.styleMask = full_style;
     self.window.collectionBehavior = full_behavior;
     self.layer.contentsGravity = kCAGravityResize;
+#ifdef CID(Window.titlebar)
+    [self.window setContentSize:points];
+    [self.window setFrameTopLeftPoint:NSMakePoint(NSMinX(old), NSMaxY(old))];
+#endif
   }
 }
 
@@ -2120,6 +2127,53 @@ Term window_scale_run(Env e, Term* f, IoWork* w) {
 
 static void __attribute__((constructor)) window_scale_use(void) {
   io_eff(CID(Window.scale), window_scale_run);
+}
+
+#endif
+
+#ifdef CID(Window.titlebar)
+
+#ifdef __OBJC__
+
+// Off, the content view takes the whole frame, under a bar that draws
+// only its buttons; the frame then shrinks to the image's points, from the
+// top left corner. A fullscreen window has no bar to change: its style is
+// set as it leaves.
+static void window_titlebar(intptr_t at, bool on) {
+  NSWindow*  win  = (__bridge NSWindow*)(void*)at;
+  BendView*  view = (BendView*)win.contentView;
+  NSUInteger bit  = NSWindowStyleMaskFullSizeContentView;
+  BOOL       full = (win.styleMask & NSWindowStyleMaskFullScreen) != 0;
+#ifdef CID(Window.fullscreen)
+  full = full || view->full_busy;
+  view->full_style = on ? view->full_style & ~bit : view->full_style | bit;
+#endif
+  win.titlebarAppearsTransparent = !on;
+  win.titleVisibility = on ? NSWindowTitleVisible : NSWindowTitleHidden;
+  if (full || on == !(win.styleMask & bit)) {
+    return;
+  }
+  NSRect old = win.frame;
+  win.styleMask = on ? win.styleMask & ~bit : win.styleMask | bit;
+  [win setContentSize:view->points];
+  [win setFrameTopLeftPoint:NSMakePoint(NSMinX(old), NSMaxY(old))];
+}
+
+#else
+
+// X11's bar is the window manager's.
+static void window_titlebar(intptr_t at, bool on) {
+}
+
+#endif
+
+Term window_titlebar_run(Env e, Term* f, IoWork* w) {
+  window_titlebar((intptr_t)io_hand_v(f[0]), term_aux(f[1]) == CID(True));
+  return f[0];
+}
+
+static void __attribute__((constructor)) window_titlebar_use(void) {
+  io_eff(CID(Window.titlebar), window_titlebar_run);
 }
 
 #endif
