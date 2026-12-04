@@ -11,7 +11,16 @@ function bundle_own_exports() {
   const out = path.join(dir, "out");
   try {
     put("lib.bend", 'import Base\n\ndef used() -> U32: 7\n\ndef unused() -> String: "BEND_UNUSED_7f3a"\n');
-    put("m.bend", "import Base\nimport ./lib.bend as L\n\ndef pick() -> U32: L.used()\n");
+    put("native.c", "Term native_log_run(Env e, Term* f, IoWork* w) {\n"
+      + "  term_sink(e, f[0]);\n"
+      + "  return term_pak(CID(Unit), 0);\n"
+      + "}\n"
+      + "static void __attribute__((constructor)) native_log_use(void) {\n"
+      + "  io_eff(CID(native_log), native_log_run);\n"
+      + "}\n");
+    put("m.bend", "import Base\nimport ./lib.bend as L\n\ndef pick() -> U32: L.used()\n"
+      + '\ndef native_log(text: String) -> IO(Unit):\n  import "./native.c"\n'
+      + "\ndef log(text: String) -> IO(Unit): native_log(text)\n");
     put("p.html", '<script type="module">import M from "./m.bend";'
       + ' console.log(M.pick(), Object.keys(M).join());</script>\n');
     if (run(path.resolve("bend2/main.ts"), path.join(dir, "p.html"), "-o", out).status !== 0) return 1;
