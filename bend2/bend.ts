@@ -2904,12 +2904,24 @@ class WnfLhs {
     this.$ = tag; this.n = n; this.p = p; this.a = a; this.b = b; this.c = c;
   }
 }
+// Gen-2 RSI: Zero-Alloc module-level reusable stack arena for iterative WnfLhs eval (no recursion, no per-call alloc)
+const _WNF_LHS_STACK: (WnfLhs | null)[] = new Array(256);
 function wnf_lhs_eval(node: WnfLhs): HTerm {
-  switch (node.$) {
-    case 0: return node.a as HTerm;
-    case 1: return term_apply(wnf_lhs_eval(node.p!), node.a as HTerm, node.b as Span | undefined);
-    default: return lhs_ext(wnf_lhs_eval(node.p!), node.a as Name, node.c);
+  let sp = 0;
+  let cur: WnfLhs = node;
+  while (cur.$ !== 0) {
+    _WNF_LHS_STACK[sp++] = cur;
+    cur = cur.p!;
   }
+  let acc = cur.a as HTerm;
+  while (sp > 0) {
+    const nd = _WNF_LHS_STACK[--sp]!;
+    _WNF_LHS_STACK[sp] = null; // allow GC of HTerm refs
+    acc = nd.$ === 1
+      ? term_apply(acc, nd.a as HTerm, nd.b as Span | undefined)
+      : lhs_ext(acc, nd.a as Name, nd.c);
+  }
+  return acc;
 }
 
 export function term_wnf(book: Book, term: HTerm): HTerm {
