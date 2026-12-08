@@ -3013,8 +3013,24 @@ export function term_wnf(book: Book, term: HTerm): HTerm {
         switch (fr.$) {
           case "VAR": {
             switch (tm.$) {
-              case "Ctr": tm = Ctr(tm.k, tm.x.map((x) => term_cell(x)), tm.s); break;
-              case "ADT": tm = ADT(tm.k, tm.x.map((x) => term_cell(x)), tm.s, tm.r); break;
+              case "Ctr": {
+                const xs = tm.x; const n = xs.length;
+                let cs: HTerm[];
+                if (n === 0) cs = xs;
+                else if (n === 1) cs = [term_cell(xs[0])];
+                else if (n === 2) cs = [term_cell(xs[0]), term_cell(xs[1])];
+                else { cs = new Array(n); for (let i = 0; i < n; i++) cs[i] = term_cell(xs[i]); }
+                tm = Ctr(tm.k, cs, tm.s); break;
+              }
+              case "ADT": {
+                const xs = tm.x; const n = xs.length;
+                let cs: HTerm[];
+                if (n === 0) cs = xs;
+                else if (n === 1) cs = [term_cell(xs[0])];
+                else if (n === 2) cs = [term_cell(xs[0]), term_cell(xs[1])];
+                else { cs = new Array(n); for (let i = 0; i < n; i++) cs[i] = term_cell(xs[i]); }
+                tm = ADT(tm.k, cs, tm.s, tm.r); break;
+              }
               case "All": tm = All(tm.q, tm.k, tm.i, term_cell(tm.A), tm.B, tm.s); break;
               case "Mat": tm = Mat(tm.k, term_cell(tm.h), term_cell(tm.m), tm.s); break;
               case "Eql": tm = Eql(term_cell(tm.a), term_cell(tm.b), term_cell(tm.T), tm.s); break;
