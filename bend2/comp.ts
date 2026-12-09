@@ -717,7 +717,7 @@ function lay_el(A: HTerm | null): Lay {
   const t = ty_wnf(A);
   if (t?.$ !== "ADT") {
     return ty_tag(t, "All Eql Typ Qnt") ? BOX
-      : die("an open Array element type");
+      : die("an open Array element type in " + Bend.name_key(FL.unit!.name));
   }
   const tld = tld_of(t.k);
   return lay_of(tld?.$ === "ADT" && tld.c[0] ? tele_unbind(tld.c[0].T).ret : A);
