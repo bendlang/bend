@@ -33,6 +33,12 @@ static void __attribute__((constructor)) clock_now_use(void) {
 }
 ```
 
+A quoted `#include "helper.c"` can name a file beside the effect.
+The emitted C refers to that file by its absolute path. Keep the included
+files at those paths when you build the emitted C. Use standard C syntax
+in included files. Put Bend's `CID(...)` and `FID(...)` forms in the effect
+source.
+
 `CID(Name)` is the C id of a constructor or of an effect def: the compiler
 replaces it with the name's own id, reading `Name` in the effect's
 namespace first (the file that declares the def), then in Base's, as the

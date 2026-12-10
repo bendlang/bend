@@ -1140,11 +1140,12 @@ function arg_key(k: Name, i: number): string {
   return k + "~" + i;
 }
 
-function file_new(book: Bend.Book, js: boolean) {
+function file_new(book: Bend.Book, js: boolean, ins?: Set<string>) {
   PROBES.length = 1;
   return {
     book,
     js,
+    ins,
     bangs: new Set<Name>(),
     sites: new Map<Name, number>(),
     srcs: new Map<Name, Set<Name> | null>(),
@@ -2645,52 +2646,53 @@ function emit_chain(sc: Scope, arms: [string, () => void][]): void {
 // Compile
 // =======
 
-// Hand-written C and JS name ids as CID(k) and FID(k): k in the source's
-// namespace, else as is. effect_src first splices C backslash-newlines, as
-// C does in comments, which end at a line break.
+// Resolve IDs in the source namespace first. Splice C continuations.
 
 const ID_WORDS = /\/\/.*|\/\*[^]*?\*\/|"(?:\\[^]|[^"\\\n])*"|'(?:\\[^]|[^'\\\n])*'|`(?:\\[^]|[^`\\])*`|(?<![$\u200c\u200d\p{ID_Continue}])([CF]ID)\(([\w./~-]+)\)/gu;
-const ID_C = RegExp(ID_WORDS.source.replace(".", "[^\\r\\n]"), "gu");
+const ID_C = RegExp(ID_WORDS.source.replace(".", "[^\\r\\n]")
+  + String.raw`|^([ \t]*#[ \t]*include[ \t]*")(?!/)([^"\r\n]+)"`, "gmu");
 
-function c_ids(src: string, m = "", use?: (p: string, k: Name) => void): string {
-  return src.replace(FL.js ? ID_WORDS : ID_C, (t, p, k, at) => {
-    // '#' starts a private JS name; C's ## may paste an ID macro.
-    if (!p || (FL.js && src[at - 1] === "#")) {
-      return t;
+function c_ids(src: string, m = "", file = ""): string {
+  const dir = file.match(/.*\//s)?.[0];
+  return src.replace(FL.js ? ID_WORDS : ID_C, (t, p, k, at, name) => {
+    // at is an include prefix in C and a match offset in JS.
+    const local = dir && name && dir + name;
+    if (local && fs.existsSync(local)) {
+      FL.ins?.add(local);
+      return at + local + '"';
     }
-    const q = [m === "" ? k : m + ":" + k, k].find((q) => q in FL.book.ctrs
+    if (!p || FL.js && src[at - 1] === "#") return t;
+    const q = [m ? m + ":" + k : k, k].find((q) => q in FL.book.ctrs
       || q in FL.book.tlds || FL.ids.has(p + "_" + q));
-    if (use) {
-      if (q !== undefined) use(p, q);
+    if (dir) {
+      if (!q) return t;
+      if (p === "CID" && q in FL.book.ctrs) src_add(FL.book.ctrs[q].f);
+      if (p === "FID" && fun_runs(tld_of(q))) {
+        src_add(q);
+        FL.fids.add(q);
+      }
       return t;
     }
-    if (q === undefined) die(`${p}(${k}) names no constructor or def`);
+    if (!q) die(`${p}(${k}) names no constructor or def`);
     return FL.js ? JSON.stringify(p === "CID" && q in FL.book.ctrs
       ? js_tag(q) : q) : name_id(p + "_", q);
   });
 }
 
 function effect_src(k: Name, tld: Bend.Def & { i: string[] }): void {
-  const miss = FL.js ? "a foreign def without a .js import: " : "no .c import: ";
-  const path = fs.realpathSync(tld.i.find((x) =>
-    x.endsWith(FL.js ? ".js" : ".c")) ?? die(miss + Bend.name_key(k)));
+  const path = fs.realpathSync(tld.i.find((x) => x.endsWith(FL.js ? ".js" : ".c"))
+    ?? die((FL.js ? "a foreign def without a .js import: " : "no .c import: ")
+      + Bend.name_key(k)));
   const m = tld.m ?? "";
-  const seen = FL.effs.get(path);
-  if (seen && seen[0] !== m) {
-    die(`${path} is imported from two namespaces, '${seen[0]}' and '${m}'`);
+  const seen = FL.effs.get(path)?.[0];
+  if (seen !== undefined) {
+    if (seen !== m)
+      die(`${path} is imported from two namespaces, '${seen}' and '${m}'`);
+    return;
   }
-  if (!seen) {
-    const raw = fs.readFileSync(path, "utf8");
-    const src = FL.js ? raw : raw.replace(/\\[ \t]*(\r\n?|\n)/g, "");
-    FL.effs.set(path, [m, src]);
-    if (!FL.js) c_ids(src, m, (p, q) => {
-      if (p === "CID" && q in FL.book.ctrs) src_add(FL.book.ctrs[q].f);
-      if (p === "FID" && fun_runs(tld_of(q))) {
-        src_add(q);
-        FL.fids.add(q);
-      }
-    });
-  }
+  const raw = fs.readFileSync(path, "utf8");
+  FL.effs.set(path, [m, FL.js ? raw
+    : c_ids(raw.replace(/\\[ \t]*(\r\n?|\n)/g, ""), m, path)]);
 }
 
 // C
@@ -2786,8 +2788,8 @@ function c_header(segs: Seg[], clos: string[]): string {
     `CONSTV u64 TAB_${i}[] = { ${r} };`)].join("\n\n");
 }
 
-export function compile_book(book: Bend.Book): string {
-  FL = file_new(main_pure(book), false);
+export function compile_book(book: Bend.Book, ins?: Set<string>): string {
+  FL = file_new(main_pure(book), false, ins);
   file_book(["main", ...RUNTIME_ADTS]);
   const us = c_units();
   const all = us.flatMap((u) => u.segs);
