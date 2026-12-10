@@ -1,5 +1,6 @@
 # A page that uses one def of a module ships only what that def reaches: the
-# module exports its own defs, and an imported file's defs stay internal.
+# module exports its own pure defs. An imported def or a helper returning
+# IO does not pull unused code or native-only effects into the page.
 import Base
 
 def Bundle.own_exports() -> IO(U32):
