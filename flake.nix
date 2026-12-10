@@ -17,12 +17,12 @@
 
   outputs = { self, nixpkgs }:
     let
-      ver = "2.0.40";
+      ver = "2.0.41";
       archives = {
-        aarch64-darwin = { target = "darwin-arm64"; sha256 = "b2be003b041eb6cfc65326be18f79eb2e0bae2189be79a18c507e661b4b6900b"; };
-        x86_64-darwin  = { target = "darwin-x64";   sha256 = "9229c8bdd0a93f63fa45cc5af5e9e56389ebb620d655920915daf966c6ca561c"; };
-        aarch64-linux  = { target = "linux-arm64";  sha256 = "2f42a6fa34ecdaa71ae105e5fa734f9a07e129d333e45448ab6d2ff03a837570"; };
-        x86_64-linux   = { target = "linux-x64";    sha256 = "c9ff8d67bd903fb6ad9a26b43d8a62c01021de82a44d55ce4a3dcd4732113d6b"; };
+        aarch64-darwin = { target = "darwin-arm64"; sha256 = "b3a18025cd441230238c7e973703732686761b7d6dc7a365397174865606d8b9"; };
+        x86_64-darwin  = { target = "darwin-x64";   sha256 = "af6e3ebd4b4c57104af06539f8b0ba6db18762a355a423dbbe667dce52bfde08"; };
+        aarch64-linux  = { target = "linux-arm64";  sha256 = "1e4b6a30b60b5f0186d69230a3d1ffacf7fb01d00e40573880a0c44e6074ee00"; };
+        x86_64-linux   = { target = "linux-x64";    sha256 = "dd76436bd4f9fca944ca3a9afe5c4bfeb1d0049ec82186f174da470ffb73e25b"; };
       };
       each = f: nixpkgs.lib.mapAttrs (system: archive:
         f (import nixpkgs { inherit system; }) archive) archives;
