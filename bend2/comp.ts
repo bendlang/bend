@@ -717,7 +717,7 @@ function lay_el(A: HTerm | null): Lay {
   const t = ty_wnf(A);
   if (t?.$ !== "ADT") {
     return ty_tag(t, "All Eql Typ Qnt") ? BOX
-      : die("an open Array element type");
+      : die("an open Array element type in " + Bend.name_key(FL.unit!.name));
   }
   const tld = tld_of(t.k);
   return lay_of(tld?.$ === "ADT" && tld.c[0] ? tele_unbind(tld.c[0].T).ret : A);
@@ -1106,23 +1106,25 @@ function flat_of(k: Name): boolean {
 // Io
 // ==
 
-function io_base(book: Bend.Book, t: HTerm): HTerm[] | null {
+function io_base(book: Bend.Book, t: HTerm, mod = false): HTerm | null {
   const io = book.tlds.IO;
   if (io?.$ !== "Def" || !io.b) {
     return null;
   }
-  const [h, xs] = Bend.term_unapply(Bend.term_wnf({ ...book, tlds:
-    Object.assign(Object.create(book.tlds), { IO: { ...io, v: null } }) }, t));
-  return h.$ === "Ref" && h.k === "IO" ? xs : null;
+  book = { ...book, tlds:
+    Object.assign(Object.create(book.tlds), { IO: { ...io, v: null } }) };
+  const ret = mod ? Bend.tele_unbind(book, t).ret : Bend.term_wnf(book, t);
+  return ret.$ === "App"
+    && ret.f.$ === "Ref" && ret.f.k === "IO" ? ret.x : null;
 }
 
 export function io_type(book: Bend.Book): HTerm | null {
   const main = book.tlds.main;
-  const xs = main?.$ === "Def" ? io_base(book, main.T) : null;
-  if (xs && def_foreign(main)) {
+  const type = main?.$ === "Def" ? io_base(book, main.T) : null;
+  if (type && def_foreign(main)) {
     die("main must be a filled def: a foreign main cannot anchor IO");
   }
-  return xs?.length === 1 ? xs[0] : null;
+  return type;
 }
 
 export function io_run(book: Bend.Book, args: string[]): number {
@@ -1273,23 +1275,23 @@ function fact_when(kind: string, k: string, f: () => void): void {
   }
 }
 
-function facts_hot(def: Name, B: HTerm | null, force: boolean,
+function facts_hot(def: Name, B: HTerm, force: boolean,
   local = false): void {
-  const key = [def, force, local, B && ty_key(B)].join(" ");
+  const key = [def, force, local, ty_key(B)].join(" ");
   if (FL.heat.has(key)) {
     return;
   }
   FL.heat.add(key);
-  const w = ty_wnf(B);
-  if (w?.$ === "Lam") {
+  const w = ty_wnf(B)!;
+  if (w.$ === "Lam") {
     return facts_hot(def, w.f(DUMMY), force, local);
   }
-  if (w?.$ !== "ADT") {
+  if (w.$ !== "ADT") {
     if (!force) {
       return;
     }
     const hot = (x: HTerm) => facts_hot(def, x, true, local);
-    const m = w?.$ === "App" && term_spine(w);
+    const m = w.$ === "App" && term_spine(w);
     const fam = m && done_live(m.tld) && term_strip(Bend.term_unapply(
       m.all.reduce((b, x) => Bend.term_apply(b, x), m.tld.v!))[0]);
     if (m && fam && fam.$ === "Mat") {
@@ -1299,17 +1301,17 @@ function facts_hot(def: Name, B: HTerm | null, force: boolean,
       }
       return;
     }
-    if (w?.$ === "Mat") {
+    if (w.$ === "Mat") {
       return term_kids(w).forEach(hot);
     }
-    const dom = w?.$ === "Var" && !local
+    const dom = w.$ === "Var" && !local
       && tele_unbind(tld_of(def).T).doms[w.i];
     if (dom && dom[1] === w.k && !dom_live(dom)) {
       fact_add("arg", arg_key(def, w.i));
     } else if (ty_tag(w, "All Var App")) {
       fact_add("open");
     } else if (!ty_tag(w, "Typ Qnt Qua Min Eql Rfl Lit Ctr Efq Ref")) {
-      die(`a type the C facts cannot read (${w?.$ ?? "no type"})`);
+      die(`a type the C facts cannot read (${w.$})`);
     }
     return;
   }
@@ -1922,7 +1924,7 @@ function anf(t: HTerm, ty: HTerm | null = null): HTerm {
         return go(o.b, top, T);
       }
       case "Lam": {
-        const all = T && Bend.tele_open(FL.book, T);
+        const all = T && ty_all(T);
         if (all?.q.$ !== "None") {
           return s;
         }
@@ -2523,7 +2525,7 @@ function row_val(sc: Scope, s: HTerm, ty: HTerm | null): Cell | null {
     const k = ty === null ? FL.book.ctrs[c.k].f : ty_adt(ty)?.k;
     const u = k === "U32" || k === "F32" ? Bend.u32_from_term(c, k) : null;
     return u !== null ? k === "F32" ? Bend.f32_from_bits(u) : u
-      : k === "Nat" ? nat_peel(c)[1] : k === "Bool" ? c.k === "True" : null;
+      : k === "Nat" ? nat_peel(c)[1] : null;
   }
   const m = term_spine(s);
   const js = m.t.$ === "Ref" ? intr_of(m.t.k)?.JS : undefined;
@@ -3033,9 +3035,6 @@ function js_match(sc: Scope, x: HTerm, ty: HTerm | null, args: string[]): void {
 }
 
 function js_def(k: Name, def: Bend.Def): void {
-  if (intr_of(k)) {
-    return;
-  }
   const sc = scope_new();
   sc.seg.def = k;
   FL.unit!.segs.push(sc.seg);
@@ -3089,8 +3088,8 @@ export function js_lib(book: Bend.Book, mod = false): string {
   FL = file_new(book, true);
   const outs = !mod ? null : [...new Set(FL.book.order)].filter((k) => {
     const t = tld_of(k);
-    return done_live(t) && !t.b && t.x === 0 && io_base(FL.book, t.T) === null
-      && !k.includes(":");
+    return done_live(t) && !t.b && t.x === 0 && !k.includes(":")
+      && !io_base(FL.book, t.T, true);
   });
   file_book(outs ?? ["main"]);
   for (const [k, def] of done_defs(fun_runs)) {
