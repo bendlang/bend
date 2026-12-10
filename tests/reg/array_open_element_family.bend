@@ -31,5 +31,5 @@ law main:
 def main():
   IO.print(U32.show(main.out()))
 
-#|Error: an open Array element type
+#|Error: an open Array element type in gcount
 #|exit 1
