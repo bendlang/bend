@@ -3,6 +3,84 @@
 Each release names what changed for a user. `bend update` installs the
 latest one; the GitHub release carries the same notes.
 
+## 2.0.41 (2026-12-10)
+
+- **CLI errors show the source file, line and column** (PR #2208 by
+  sebastian-griego); an error in a def with a `~` parameter names its own
+  file, not `base.bend` (PR #2286 by rbmr); an open `Array` element error
+  names the definition (PR #2390 by sebastian-griego); a context row hidden
+  by a later binder of its name says `(shadowed)` (PR #2080 by
+  nicolas-abril); only a stack overflow prints the stack overflow message
+  (#2120, PR #2122 by hhefesto).
+- **`Window.scale`** draws at the display's own pixels (PR #2364 by
+  isabellaherman).
+- **Faster checks**: a name finds its binder through an index; field names,
+  array updates, namespaces and later match parameters are found without
+  rescans; a failed typed-let try is remembered, so nested annotations stop
+  doubling (#2001, PRs #2062, #2064, #2133 by nicolas-abril); term searches
+  stop before opening child expressions (PR #2109 by sebastian-griego).
+- **Faster programs**:
+  - Base: `Nat.div` and `Nat.mod` are one native division each, and
+    `Nat.mul` divides to test for overflow only when an operand reaches
+    2^32 (PRs #2173, #2174 by nicolas-abril); `String.eq` settles heads
+    before tails, `String.contains` takes neither string apart and
+    `String.ends_with` compares only the last chars (PRs #2130, #2196 by
+    nicolas-abril, #2110 by sebastianbreguel); `Map.get` carries a key
+    cursor from level to level, `Map.set` updates an existing key in one
+    walk, leaf keys compare without rebuilding both strings and an
+    empty-left union rebuilds nothing (#2074, PRs #2105 by YidaWeng, #2145
+    by nicolas-abril, #2128, #2203 by sebastianbreguel, #2191 by
+    toprameen); `Array.show` copies each element's text once (PR #2285 by
+    rbmr); the `Nat.read` length check is bounded and completed
+    `IO.within` deadlines are retired (PRs #2209, #2206 by toprameen).
+  - JS: `String.eq` compiles to `===`, `char_len` and `char_new` do less
+    work, an `Array` index wraps with a mask and `Array.swap` hands over a
+    value, not a closure (PRs #2075, #2090 by nicolas-abril, #2085, #2097,
+    #2098 by sebastianbreguel).
+  - IO: `File.read_line` keeps a buffer per handle (PR #2178 by
+    nicolas-abril); native conversion borrows shared strings and bytes (PR
+    #2127 by sebastianbreguel); JS reads go directly into file buffers and
+    skip the size check when small (PRs #2200 by toprameen, #2106 by
+    sebastian-griego).
+- **Fixes**:
+  - Checker and verdict: an LE compare meets a share cell's class too
+    (#1984, PR #2052 by nicolas-abril); instance keys ignore template
+    binder names (PR #2099 by sebastian-griego); a rejected recursive
+    instance keys apart from a type named `<name>false` (#2112, PR #2143
+    by YidaWeng).
+  - Compiler and runtime: a module exports its own defs, so a page ships
+    what it uses (PR #2224 by caiodomingues), and not its functions that
+    return `IO` (PR #2374 by toprameen); a `U32` argument from the host is
+    masked to 32 bits, and a `--gpu` size is bounded before the cast
+    (#2347, #2348, PR #2349 by Giulio2002); an unfold's let type
+    annotations get the call's arguments (PR #2288 by EpsilonPhoenix); a
+    bit-trie level runs `arm_self` only on a row it keeps (#2076, PR #2107
+    by nicolas-abril); a ring pop publishes `get` with release and a push
+    reads it with acquire (#2078, PR #2079 by Mantissagithub); a device
+    lane that misses the heap stops at its next step (#1924, PR #2087 by
+    nicolas-abril); nested array fields in shared records are counted (PR
+    #2198 by sebastian-griego).
+  - IO: a JS `TCP.recv`'s `max` is a cap, not its buffer size (PR #2084 by
+    sebastianbreguel); stdout is flushed before native IO jobs, and a
+    zero-cap line read keeps its error (PRs #2155, #2187 by toprameen);
+    empty writes add no chunks to JS stdout's queue (PR #2156 by
+    sebastian-griego); `Process.run`'s worker loads its modules on Node
+    before 20.16 too (PR #2226 by rbmr); Bend source imports work on Node
+    with default type stripping (PR #2204 by sebastian-griego).
+  - CLI: `--checkup` preserves Base's import order (PR #2201 by toprameen).
+  - Tools: the formatter keeps prefix quantities after semicolons,
+    quantity literals after `return`, the gap after `%` and erased
+    parameters glued to `<` and `@` (PRs #2065, #2136 by sebastian-griego,
+    #2121 by toprameen, #2158 by sebastianbreguel); the linter keeps raw
+    apostrophe character literals and formats a glued `<` that no `>`
+    closes instead of throwing (PRs #2189 by sebastian-griego, #2231 by
+    rbmr).
+  - Demos: `app_slash_boss_3d`'s laws read their measures from `SPEC.bend`
+    and pin the loop's frames, ticks and quits (PRs #2067, #2100, #2101,
+    #2124 by lee-eojin).
+- **Docs**: how to build emitted C (PR #2212 by flipcyde101); the compiled
+  `Nat` arithmetic limit (PR #2371 by Golden007-prog).
+
 ## 2.0.40 (2026-11-05)
 
 - **The checker no longer hangs on a proof that a list is its own head <>
