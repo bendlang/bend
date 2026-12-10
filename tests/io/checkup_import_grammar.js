@@ -29,6 +29,11 @@ function checkup_import_grammar() {
       "import Base\n\ndef main() -> U32:\n  9\n");
     fs.writeFileSync(dotted, grammar + "\n");
     fs.symlinkSync(credentials, path.join(proj, "leak.bend"));
+    fs.symlinkSync(dotted, path.join(proj, "alias.bend"));
+    fs.mkdirSync(path.join(proj, "0xab"));
+    fs.writeFileSync(path.join(proj, "0xab", "hub.bend"),
+      "import Base\n\ndef main() -> IO(Unit):\n"
+      + "  do IO<Unit>:\n    IO.print(\"" + printed + "\")\n");
     const env = { ...process.env, BEND_NO_TELEMETRY: "1", HOME: home,
       BEND_LIB: path.join(dir, "lib"), BEND_HUB: "http://127.0.0.1:1" };
     const checkup = (name, target) => {
@@ -38,12 +43,14 @@ function checkup_import_grammar() {
       return child.spawnSync(command, [...cli, entry, "--checkup"],
         { encoding: "utf8", timeout: 8000, env });
     };
-    const blocked = (name, target) => {
+    const suffix = "an import of a .bend file";
+    const names = "an import path of plain names";
+    const blocked = (name, target, expected = suffix) => {
       const got = checkup(name, target);
       const out = got.stdout + got.stderr;
       return got.status === 1 && !out.includes(canary)
         && !out.includes(printed) && !out.includes(grammar)
-        && got.stderr.includes("- expected : an import of a .bend file")
+        && got.stderr.includes("- expected : " + expected)
         && got.stderr.includes("- observed : '" + target + "'");
     };
     const accepted = (name, target, value) => {
@@ -59,7 +66,11 @@ function checkup_import_grammar() {
     code++;
     if (!blocked("code.bend", "../secretdir/code.txt")) return code;
     code++;
-    if (!blocked("dotted-entry.bend", "./bad.name.bend")) return code;
+    if (!blocked("dotted-entry.bend", "./bad.name.bend", names)) return code;
+    code++;
+    if (!blocked("alias-entry.bend", "./alias.bend", names)) return code;
+    code++;
+    if (!blocked("hub-entry.bend", "./0xab/hub.bend", names)) return code;
     code++;
     if (!accepted("ok_out.bend", "../secretdir/real.bend", "37")) return code;
     code++;

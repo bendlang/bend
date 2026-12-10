@@ -1,5 +1,6 @@
-# checkup must enforce the loader's import grammar before it reads or echoes
-# a header target: non-.bend files, symlinks to them and dotted paths stay out.
+# checkup resolves each header target as the loader does before it reads or
+# echoes it: non-.bend files, links to them, dotted paths (linked or not) and
+# a local directory named as a hub hash stay out.
 import Base
 
 def Checkup.import_grammar() -> IO(U32):
