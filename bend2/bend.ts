@@ -2898,10 +2898,36 @@ export function body_flatten(b: Body, vars: PVar[], fr: () => number): LTerm {
 // a rewrite demands its evidence and steps to its body on {==}, else
 // sticks as a value.
 
+class WnfLhs {
+  $: number; n: number; p: WnfLhs | null; a: any; b: any; c: number;
+  constructor(tag: number, n: number, p: WnfLhs | null, a: any, b: any, c: number) {
+    this.$ = tag; this.n = n; this.p = p; this.a = a; this.b = b; this.c = c;
+  }
+}
+// Gen-2 RSI: Zero-Alloc module-level reusable stack arena for iterative WnfLhs eval (no recursion, no per-call alloc)
+const _WNF_LHS_STACK: (WnfLhs | null)[] = new Array(256);
+function wnf_lhs_eval(node: WnfLhs): HTerm {
+  let sp = 0;
+  let cur: WnfLhs = node;
+  while (cur.$ !== 0) {
+    _WNF_LHS_STACK[sp++] = cur;
+    cur = cur.p!;
+  }
+  let acc = cur.a as HTerm;
+  while (sp > 0) {
+    const nd = _WNF_LHS_STACK[--sp]!;
+    _WNF_LHS_STACK[sp] = null; // allow GC of HTerm refs
+    acc = nd.$ === 1
+      ? term_apply(acc, nd.a as HTerm, nd.b as Span | undefined)
+      : lhs_ext(acc, nd.a as Name, nd.c);
+  }
+  return acc;
+}
+
 export function term_wnf(book: Book, term: HTerm): HTerm {
   const frs: Frame[] = [];
   let tm: HTerm = term;
-  let lhs: { t: () => HTerm; n: number } | null = null;
+  let lhs: WnfLhs | null = null;
   main: while (true) {
     focus: switch (tm.$) {
       case "Var": {
@@ -2941,12 +2967,12 @@ export function term_wnf(book: Book, term: HTerm): HTerm {
           break focus;
         } else {
           const fr = frs.pop() as Extract<Frame, { $: "APP" }>;
-          if (lhs !== null && lhs.n === 0) {
-            lhs = null;
-          } else if (lhs !== null) {
-            const pt: () => HTerm = lhs.t;
-            const pn: number = lhs.n;
-            lhs = { t: () => term_apply(pt(), fr.x, fr.s), n: pn - 1 };
+          if (lhs !== null) {
+            if (lhs.n === 0) {
+              lhs = null;
+            } else {
+              lhs = new WnfLhs(1, lhs.n - 1, lhs, fr.x, fr.s, 0);
+            }
           }
           tm = tm.f(fr.x);
           continue main;
@@ -2957,7 +2983,7 @@ export function term_wnf(book: Book, term: HTerm): HTerm {
           break focus;
         } else {
           const fr = frs.pop() as Extract<Frame, { $: "APP" }>;
-          frs.push({ $: "MAT", t: tm, e: fr.x, lhs, s: fr.s });
+          frs.push({ $: "MAT", t: tm, e: fr.x, lhs: lhs as any, s: fr.s });
           tm = fr.x;
           lhs = null;
           continue main;
@@ -2965,7 +2991,7 @@ export function term_wnf(book: Book, term: HTerm): HTerm {
       }
       case "Efq": {
         if (lhs !== null && lhs.n > 0 && frs.length > 0 && frs[frs.length - 1].$ === "APP") {
-          tm = lhs.t();
+          tm = wnf_lhs_eval(lhs);
         }
         break focus;
       }
@@ -2995,8 +3021,7 @@ export function term_wnf(book: Book, term: HTerm): HTerm {
         if (run < tld.n || tld.v === null) {
           break focus;
         }
-        const rf: HTerm = tm;
-        lhs = { t: () => rf, n: tld.n };
+        lhs = new WnfLhs(0, tld.n, null, tm, undefined, 0);
         tm = tld.v;
         continue main;
       }
@@ -3066,11 +3091,11 @@ export function term_wnf(book: Book, term: HTerm): HTerm {
                   }
                   case "Mat": {
                     if (t.k === ctr.k) {
-                      const fl = fr.lhs;
+                      const fl = fr.lhs as unknown as WnfLhs | null;
                       if (fl === null) {
                         lhs = null;
                       } else {
-                        lhs = { t: () => lhs_ext(fl.t(), ctr.k, ctr.x.length), n: fl.n - 1 + ctr.x.length };
+                        lhs = new WnfLhs(2, fl.n - 1 + ctr.x.length, fl, ctr.k, undefined, ctr.x.length);
                       }
                       for (let j = ctr.x.length - 1; j >= 0; j--) {
                         frs.push({ $: "APP", x: term_cell(ctr.x[j]) });
@@ -3086,7 +3111,7 @@ export function term_wnf(book: Book, term: HTerm): HTerm {
                     break walk;
                   }
                   default: {
-                    lhs = fr.lhs;
+                    lhs = fr.lhs as unknown as WnfLhs | null;
                     frs.push({ $: "APP", x: ctr });
                     tm = t;
                     continue main;
@@ -3094,7 +3119,8 @@ export function term_wnf(book: Book, term: HTerm): HTerm {
                 }
               }
             }
-            tm = term_apply(fr.lhs === null ? fr.t : fr.lhs.t(), fr.e, fr.s);
+            const fl = fr.lhs as unknown as WnfLhs | null;
+            tm = term_apply(fl === null ? fr.t : wnf_lhs_eval(fl), fr.e, fr.s);
             continue back;
           }
         }
