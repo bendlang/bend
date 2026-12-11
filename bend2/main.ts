@@ -410,14 +410,25 @@ function output_conflicts(out: string, ins: Set<string>): boolean {
     || [...ins].some((input) => same_file(at, input))));
 }
 
-// the build step in flight, and whether a signal has told bend to stop
+// the build step in flight, and the signal that has told bend to stop
 let STEP: child.ChildProcess | undefined;
-let STOP = false;
+let STOP: NodeJS.Signals | undefined;
+
+// step_kill signals the step in flight and all it started: a step leads a
+// process group of its own (clang compiles in a child of the one bend runs).
+function step_kill(sig: NodeJS.Signals): void {
+  try {
+    if (STEP?.pid !== undefined) {
+      process.kill(-STEP.pid, sig);
+    }
+  } catch {}
+}
 
 // A binary builds from a C file in a folder of its own. From the folder's
-// first moment to its last, a signal that would end bend ends the step in
-// flight instead: the build fails by it, and the folder is removed. (SIGKILL
-// reaches no handler: it still leaves the folder and the step.)
+// first moment to its last, a signal that would end bend first ends the step
+// in flight (killed at a second signal, or 5 s after the first, if it is
+// still there); then the folder is removed and bend ends by that signal.
+// (SIGKILL reaches no handler: it still leaves the folder and the step.)
 async function cli_emit(book: Bend.Book, out: string): Promise<void> {
   if (out.endsWith(".mjs")) {
     fs.writeFileSync(out, Comp.js_lib(book, true));
@@ -434,8 +445,11 @@ async function cli_emit(book: Bend.Book, out: string): Promise<void> {
     const text = Comp.compile_book(book);
     const sigs = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
     const stop = (sig: NodeJS.Signals) => {
-      STOP = true;
-      STEP?.kill(sig);
+      step_kill(STOP === undefined ? sig : "SIGKILL");
+      if (STOP === undefined) {
+        STOP = sig;
+        setTimeout(() => step_kill("SIGKILL"), 5000).unref();
+      }
     };
     sigs.forEach((s) => process.on(s, stop));
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bend-"));
@@ -445,8 +459,11 @@ async function cli_emit(book: Bend.Book, out: string): Promise<void> {
       Bun.gc(true);
       await cli_build(out, c);
     } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
       sigs.forEach((s) => process.off(s, stop));
+      if (STOP !== undefined) {
+        process.kill(process.pid, STOP);
+      }
     }
   }
 }
@@ -530,14 +547,14 @@ async function cli_build(bin: string, file: string): Promise<void> {
   const steps: [string, string[]][] = bangs
     ? [[cc, gpu], [path.resolve(bin), ["+RTS", "--gpu-build"]]] : [[cc, cpu]];
   for (const [cmd, args] of steps) {
-    const run = child.spawn(cmd, args, { stdio: "inherit",
-      env: { ...process.env, BENDRTS: "" } });
+    const run = child.spawn(cmd, args, { stdio: "inherit", detached: true,
+      env: { ...process.env, BENDRTS: "", TMPDIR: path.dirname(file) } });
     STEP = run;
     const code = await new Promise((done) =>
       run.on("close", done).on("error", done));
-    if (code !== 0 || STOP) {
-      throw "Error: " + path.basename(cmd) + (STOP ? " was stopped building "
-        : " failed to build ") + bin;
+    STEP = undefined;
+    if (code !== 0 || STOP !== undefined) {
+      throw "Error: " + path.basename(cmd) + " failed to build " + bin;
     }
   }
 }

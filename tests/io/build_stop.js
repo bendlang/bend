@@ -8,23 +8,27 @@ function build_stop() {
   // Outside the repo, so a run the alarm kills leaves no files in the tree.
   const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "bend-build-stop-"));
   const at = path.join(dir, "pid");
-  const alive = () => {
+  // the compiler and the child it compiles in
+  const pids = () => fs.existsSync(at)
+    ? fs.readFileSync(at, "utf8").trim().split(" ").map(Number) : [];
+  const alive = () => pids().filter((pid) => {
     try {
-      return process.kill(Number(fs.readFileSync(at, "utf8")), 0);
+      return process.kill(pid, 0);
     } catch {
       return false;
     }
-  };
+  });
   try {
     const tmp = path.join(dir, "tmp");
     const cc = path.join(dir, "cc");
     fs.mkdirSync(tmp);
     fs.writeFileSync(path.join(dir, "main.bend"),
       'import Base\n\ndef main() -> IO(Unit):\n  IO.print("built")\n');
-    // $CC passes for clang, says where it runs, and never ends by itself
+    // $CC passes for clang, works in a child as clang does, says where both
+    // run, and never ends by itself
     fs.writeFileSync(cc, '#!/bin/sh\nif [ "$1" = --version ]; then\n'
-      + '  echo "clang version 19.0.0"\n  exit\nfi\necho $$ > "' + at
-      + '"\nexec sleep 30\n', { mode: 0o755 });
+      + '  echo "clang version 19.0.0"\n  exit\nfi\nsleep 30 &\necho $$ $! > "'
+      + at + '"\nwait\n', { mode: 0o755 });
     // bend builds in the background; once its compiler runs, it is told to stop
     const got = child.spawnSync("sh", ["-c", '"$0" "$@" main.bend -o out 2> err &\n'
       + 'b=$!\nn=0\nwhile [ ! -s pid ] && [ $n -lt 60 ]; do\n  sleep 0.05\n'
@@ -34,19 +38,17 @@ function build_stop() {
     if (!fs.existsSync(at)) {
       return 1;
     }
-    if (got.stdout.trim() !== "1" || !fs.readFileSync(path.join(dir, "err"), "utf8")
-      .includes("cc was stopped building out")) {
+    // bend ends by the signal it was sent: the shell's 128 + 15
+    if (got.stdout.trim() !== "143") {
       return 2;
     }
-    if (alive()) {
+    if (alive().length !== 0) {
       return 3;
     }
     return fs.readdirSync(tmp).length === 0 && !fs.existsSync(path.join(dir, "out"))
       ? 0 : 4;
   } finally {
-    if (alive()) {
-      process.kill(Number(fs.readFileSync(at, "utf8")));
-    }
+    alive().forEach((pid) => process.kill(pid));
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }
