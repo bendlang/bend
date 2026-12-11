@@ -40,6 +40,7 @@ const BUILD = "";
 const USAGE = [
   ["bend <file.bend> [args]", "check the file, then run main with args"],
   ["bend <file.bend> -o <out>", "build a binary, or C, JS, .mjs or BendTT by extension"],
+  ["bend <file.bend> -o <out> --dev", "build the binary sooner: clang -O1, ! on the CPU"],
   ["bend <file.bend> --check-only", "check the file and its imports; run nothing"],
   ["bend <file.bend> --verdict", "check it, then recheck it with the proven kernel"],
   ["bend <file.bend> --publish [<name>@<version>]", "publish the file and its imports; a name needs login"],
@@ -245,6 +246,7 @@ async function cli_file(args: string[]): Promise<void> {
   let verdict = false;
   let checkup = false;
   let publish = false;
+  let dev = false;
   let named: string | undefined;
   for (let i = 0; i < args.length; i += 1) {
     const a = args[i];
@@ -256,6 +258,8 @@ async function cli_file(args: string[]): Promise<void> {
       verdict = true;
     } else if (a === "--checkup") {
       checkup = true;
+    } else if (a === "--dev") {
+      dev = true;
     } else if (a === "--publish") {
       publish = true;
       if (args[i + 1]?.includes("@")) {
@@ -281,7 +285,7 @@ async function cli_file(args: string[]): Promise<void> {
     process.exit(1);
   }
   if (file.endsWith(".html") && (outs.length !== 1 || only || verdict
-    || checkup || publish || argv.length !== 0)) {
+    || checkup || publish || dev || argv.length !== 0)) {
     cli_fail("a page bundles with -o <dir>");
   }
   if (publish && (outs.length !== 0 || only || verdict || checkup)) {
@@ -297,6 +301,10 @@ async function cli_file(args: string[]): Promise<void> {
   if (checkup && outs.length !== 0) {
     cli_fail("--checkup takes no -o: a binary holds one main, so build each"
       + " import alone");
+  }
+  const binary = (out: string) => !/\.(mjs|c?js|c|bendtt)$/.test(out);
+  if (dev && !outs.some(binary)) {
+    cli_fail("--dev builds a binary: -o <out>");
   }
   const seen = new Map<string, string | null>();
   try {
@@ -322,10 +330,9 @@ async function cli_file(args: string[]): Promise<void> {
       t.$ === "Def" && t.i !== undefined ? t.i.map(path_real) : [])]);
     const outputs = new Map<string, string>();
     for (const out of outs) {
-      const binary = !/\.(mjs|c?js|c|bendtt)$/.test(out);
       const full = path.resolve(out);
       const at = path.join(path_real(path.dirname(full)), path.basename(full));
-      for (const key of binary ? [at, at + ".gpu"] : [at]) {
+      for (const key of binary(out) ? [at, at + ".gpu"] : [at]) {
         const other = outputs.get(key);
         if (other !== undefined) {
           cli_fail("-o " + out + " conflicts with -o " + other);
@@ -336,13 +343,13 @@ async function cli_file(args: string[]): Promise<void> {
         cli_fail("-o " + out + " is a file the program reads, or a directory");
       }
       // A binary's GPU build also writes <binary>.gpu.
-      if (binary && output_conflicts(out + ".gpu", ins)) {
+      if (binary(out) && output_conflicts(out + ".gpu", ins)) {
         cli_fail("GPU output " + out + ".gpu is a file the program reads, or a"
           + " directory");
       }
     }
     for (const out of outs) {
-      cli_emit(book, out);
+      cli_emit(book, out, dev);
     }
   } catch (e) {
     cli_say(2, book_err(e, seen) + "\n");
@@ -410,7 +417,7 @@ function output_conflicts(out: string, ins: Set<string>): boolean {
     || [...ins].some((input) => same_file(at, input))));
 }
 
-function cli_emit(book: Bend.Book, out: string): void {
+function cli_emit(book: Bend.Book, out: string, dev: boolean): void {
   if (out.endsWith(".mjs")) {
     fs.writeFileSync(out, Comp.js_lib(book, true));
   } else if (/\.c?js$/.test(out)) {
@@ -428,7 +435,7 @@ function cli_emit(book: Bend.Book, out: string): void {
       const c = path.join(dir, path.basename(out) + ".c");
       fs.writeFileSync(c, Comp.compile_book(book));
       Bun.gc(true);
-      cli_build(out, c);
+      cli_build(out, c, dev);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -489,13 +496,15 @@ function cc_find(gpu: boolean): string {
 // on Linux it links the X11 (plus libdl, for dlopen before glibc 2.34) and
 // ALSA libraries it includes.
 // The GPU program's build runs without the user's $BENDRTS.
-function cli_build(bin: string, file: string): void {
+// With --dev the build is the one a change is tried with: clang -O1 and no GPU
+// lane, so it has no GPU program to write and a ! runs on the cores.
+function cli_build(bin: string, file: string, dev: boolean): void {
   const c     = fs.readFileSync(file, "utf8");
   const mac   = process.platform === "darwin";
   const cuda  = [process.env.CUDA_HOME, process.env.CUDA_PATH,
     "/usr/local/cuda", "/opt/cuda"]
     .find(d => d && fs.existsSync(d + "/include/nvrtc.h")) ?? "";
-  const uses  = !/^#define BANGS\s+0$/m.test(c);
+  const uses  = !dev && !/^#define BANGS\s+0$/m.test(c);
   const bangs = uses && (mac || cuda !== "");
   if (uses && !bangs) {
     cli_say(2, "bend: no CUDA toolkit (include/nvrtc.h under $CUDA_HOME,"
@@ -506,7 +515,7 @@ function cli_build(bin: string, file: string): void {
     ? ["-x", "objective-c", "-fobjc-arc", "-fmodules"] : [];
   const libs  = [["X11", "X11", "dl"], ["alsa", "asound"]].flatMap(([h, ...ls]) =>
     !mac && c.includes("#include <" + h + "/") ? ls.map((l) => "-l" + l) : []);
-  const cpu = [...objc, "-std=c11", "-O3", file, "-lpthread", "-lm",
+  const cpu = [...objc, "-std=c11", dev ? "-O1" : "-O3", file, "-lpthread", "-lm",
     ...libs, "-o", path.resolve(bin)];
   const gpu = mac ? ["-DBEND_METAL=1", ...cpu]
     : ["-DBEND_CUDA=1", "-I" + cuda + "/include", "-L" + cuda + "/lib64",
