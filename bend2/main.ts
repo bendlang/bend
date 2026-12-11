@@ -355,8 +355,13 @@ async function cli_file(args: string[]): Promise<void> {
 // would read it); one that fails fails it.
 async function cli_checkup(file: string): Promise<void> {
   const base = await book_read(BASE);
+  const dir = path.dirname(path_real(file)) + "/";
+  const str = fs.readFileSync(file, "utf8");
   let bad = false;
-  for (const raw of fs.readFileSync(file, "utf8").split("\n")) {
+  let pos = 0;
+  for (const raw of str.split("\n")) {
+    const beg = pos;
+    pos += raw.length + 1;
     const line = raw.trim();
     if (line === "" || line.startsWith("#")) {
       continue;
@@ -369,8 +374,23 @@ async function cli_checkup(file: string): Promise<void> {
     if (m === null) {
       continue;
     }
-    const at = m[1].startsWith("/") ? m[1]
-      : path.join(path.dirname(file), m[1]);
+    // The loader resolves the target, so checkup reads only what an import
+    // may name; a link that leaves .bend stays out too.
+    const book = Bend.book_nil();
+    const at0 = beg + raw.indexOf(m[1]);
+    const sp = { file: { str, ns: "", al: {} }, beg: at0, end: at0 };
+    let at: string;
+    try {
+      [at] = await Bend.import_file(book, dir, dir, "", m[1], sp);
+      if (!at.endsWith(".bend")) {
+        throw Bend.Err(book, Bend.ctx_nil(), "an import of a .bend file",
+          "'" + m[1] + "'", sp);
+      }
+    } catch (e) {
+      cli_say(2, book_err(e) + "\n");
+      bad = true;
+      continue;
+    }
     cli_say(1, "--- " + m[1] + " ---\n");
     let code = 1;
     try {
