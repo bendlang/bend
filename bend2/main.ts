@@ -342,7 +342,7 @@ async function cli_file(args: string[]): Promise<void> {
       }
     }
     for (const out of outs) {
-      cli_emit(book, out);
+      await cli_emit(book, out);
     }
   } catch (e) {
     cli_say(2, book_err(e, seen) + "\n");
@@ -410,7 +410,26 @@ function output_conflicts(out: string, ins: Set<string>): boolean {
     || [...ins].some((input) => same_file(at, input))));
 }
 
-function cli_emit(book: Bend.Book, out: string): void {
+// the build step in flight, and the signal that has told bend to stop
+let STEP: child.ChildProcess | undefined;
+let STOP: NodeJS.Signals | undefined;
+
+// step_kill signals the step in flight and all it started: a step leads a
+// process group of its own (clang compiles in a child of the one bend runs).
+function step_kill(sig: NodeJS.Signals): void {
+  try {
+    if (STEP?.pid !== undefined) {
+      process.kill(-STEP.pid, sig);
+    }
+  } catch {}
+}
+
+// A binary builds from a C file in a folder of its own. From the folder's
+// first moment to its last, a signal that would end bend first ends the step
+// in flight (killed at a second signal, or 5 s after the first, if it is
+// still there); then the folder is removed and bend ends by that signal.
+// (SIGKILL reaches no handler: it still leaves the folder and the step.)
+async function cli_emit(book: Bend.Book, out: string): Promise<void> {
   if (out.endsWith(".mjs")) {
     fs.writeFileSync(out, Comp.js_lib(book, true));
   } else if (/\.c?js$/.test(out)) {
@@ -423,14 +442,28 @@ function cli_emit(book: Bend.Book, out: string): void {
       cli_say(2, "BendTT: out of scope, so not in " + out + ":\n" + oos.join(""));
     }
   } else {
+    const text = Comp.compile_book(book);
+    const sigs = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+    const stop = (sig: NodeJS.Signals) => {
+      step_kill(STOP === undefined ? sig : "SIGKILL");
+      if (STOP === undefined) {
+        STOP = sig;
+        setTimeout(() => step_kill("SIGKILL"), 5000).unref();
+      }
+    };
+    sigs.forEach((s) => process.on(s, stop));
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bend-"));
     try {
       const c = path.join(dir, path.basename(out) + ".c");
-      fs.writeFileSync(c, Comp.compile_book(book));
+      fs.writeFileSync(c, text);
       Bun.gc(true);
-      cli_build(out, c);
+      await cli_build(out, c);
     } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+      sigs.forEach((s) => process.off(s, stop));
+      if (STOP !== undefined) {
+        process.kill(process.pid, STOP);
+      }
     }
   }
 }
@@ -489,7 +522,7 @@ function cc_find(gpu: boolean): string {
 // on Linux it links the X11 (plus libdl, for dlopen before glibc 2.34) and
 // ALSA libraries it includes.
 // The GPU program's build runs without the user's $BENDRTS.
-function cli_build(bin: string, file: string): void {
+async function cli_build(bin: string, file: string): Promise<void> {
   const c     = fs.readFileSync(file, "utf8");
   const mac   = process.platform === "darwin";
   const cuda  = [process.env.CUDA_HOME, process.env.CUDA_PATH,
@@ -514,8 +547,13 @@ function cli_build(bin: string, file: string): void {
   const steps: [string, string[]][] = bangs
     ? [[cc, gpu], [path.resolve(bin), ["+RTS", "--gpu-build"]]] : [[cc, cpu]];
   for (const [cmd, args] of steps) {
-    if (child.spawnSync(cmd, args, { stdio: "inherit",
-      env: { ...process.env, BENDRTS: "" } }).status !== 0) {
+    const run = child.spawn(cmd, args, { stdio: "inherit", detached: true,
+      env: { ...process.env, BENDRTS: "", TMPDIR: path.dirname(file) } });
+    STEP = run;
+    const code = await new Promise((done) =>
+      run.on("close", done).on("error", done));
+    STEP = undefined;
+    if (code !== 0 || STOP !== undefined) {
       throw "Error: " + path.basename(cmd) + " failed to build " + bin;
     }
   }
