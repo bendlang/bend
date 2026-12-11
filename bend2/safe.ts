@@ -195,17 +195,16 @@ function oos(why: string, E = Scope_Error): never {
 type Out = { text: string; oos: string[] };
 
 function safe_book(book: Book): Out {
-  const n0 = Object.keys(book.tlds).length;
   const groups = new Map<Name, Group>();
   const inst = new Map(Object.entries(book.tmps).flatMap(([k, is]) => [...is].map(([key, n]): [Name, [Name, HTerm[]]] =>
     [n, [k, key.split("\n").map((a) => B.term_higher(JSON.parse(a) as B.LTerm))]])));
   for (;;) {
-    const r = safe_pass(book, groups, inst);
+    // Each pass names its own root constants without adding them to the checked book.
+    const tlds = Object.assign(Object.create(null), book.tlds);
+    const r = safe_pass({ ...book, tlds }, groups, inst);
     if (r !== null) {
       return r;
     }
-    // the next pass's root constants are named afresh
-    Object.keys(book.tlds).slice(n0).forEach((k) => delete book.tlds[k]);
   }
 }
 
