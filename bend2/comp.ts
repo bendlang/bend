@@ -1982,10 +1982,8 @@ function emit_alias(sc: Scope, e: string, k: string, kd?: Kind): string {
   return FL.locals.has(e) ? e : emit_hold(sc, [e], k, kd && [kd])[0];
 }
 
-function emit_task(sc: Scope, fid: string, rem: number, words: string[],
-  cont = "WL_CONT", idx: string | number = "WL_IDX"): string {
-  return node_fill(sc, "t",
-    `task_node(e, ${seg_ref(sc, fid)}, ${cont}, ${idx}, ${rem})`, words);
+function emit_task(sc: Scope, fid: string, rem: number, words: string[]): string {
+  return node_fill(sc, "t", `task_send(e, ${seg_ref(sc, fid)}, sp, ${rem})`, words);
 }
 
 function emit_jump(sc: Scope, args: string[], k: Name, bang = false): void {
@@ -2448,9 +2446,10 @@ function emit_fork(sc: Scope, x: Of<"Let">): void {
       const jt = `term_tsk(${seg_fid(name)}, ${jn})`;
       let idx = caps.length;
       calls.forEach((c, j) => {
-        const fj = seg_fid(c.k!);
-        file_push(pl, `e.mem[${jn} + ${idx}] = term_tsk(${fj}, ${
-          emit_task(pl, fj, 0, margs[j], jt, idx)});`);
+        const fj = seg_ref(pl, seg_fid(c.k!));
+        const a = node_fill(pl, "t",
+          `task_node(e, ${fj}, ${jt}, ${idx}, 0)`, margs[j]);
+        file_push(pl, `e.mem[${jn} + ${idx}] = term_tsk(${fj}, ${a});`);
         idx += fun_of(c.k!).ret.ks.length;
       });
       file_push(pl, `return ${jt};`);
@@ -2468,14 +2467,17 @@ function emit_fork(sc: Scope, x: Of<"Let">): void {
     const ws = [...sc.uses].filter(([p]) => !i || p === o.ps[i - 1])
       .flatMap(([p, b]) => (pos.set(p, depth), depth += b.val.ws.length,
         b.val.ws));
-    const kf = seg_fid(kn);
-    emit_chain(sc, [["seq", () => {
-      const fr = [...ws, seg_ref(sc, kf)];
-      file_push(sc, `WL_ROOM(${fr.length});`,
-        ...fr.map((w, j) => `STK(${j}) = ${w};`), `WL_PUSHN(${fr.length});`);
-    }], ...fork ? [] : [["", () => file_push(sc, `WL_CONT = term_tsk(${kf}, ${
-      emit_task(sc, kf, 1, ws)});`,
-      `WL_IDX = ${ws.length};`)] as [string, () => void]]]);
+    const kf = seg_ref(sc, seg_fid(kn));
+    const fr = [...ws, kf];
+    const push = () => file_push(sc, `WL_ROOM(${fr.length});`,
+      ...fr.map((w, j) => `STK(${j}) = ${w};`), `WL_PUSHN(${fr.length});`);
+    if (fork) {
+      push();
+    } else {
+      emit_chain(sc, [["!DEVICE || seq", push], ["", () => file_push(sc,
+        `STK(-3) = term_tsk(${kf}, ${emit_task(sc, kf, 1, ws)});`,
+        `STK(-2) = ${ws.length};`)]]);
+    }
     emit_jump(sc, cargs, c.k!, !fork && c.b);
     const top = i < calls.length - 1 ? depth : 0;
     const held = [...sc.uses].filter(([p]) => pos.has(p));
@@ -2775,8 +2777,8 @@ function c_header(segs: Seg[], clos: string[]): string {
   "#define WL_LOAD(A, N) do { "
     + reg("if ((N) <= #) break; r# = e.mem[(A) + #];") + " } while (0);",
   `#define WL_LAST(X) switch (war) { ${reg("case #: r# = (X); break;")} }`,
-  `#define WL_SAVE(V) ${reg("(V)[#] = r#;", resw)}`,
-  `#define WL_TAKE(V) ${reg("r# = (V)[#];", resw)}`,
+  `#define WL_SAVE { ${reg("r#,", resw)} }`,
+  `#define WL_TAKE ${reg("r# = rv[#];", resw)}`,
   `#define WL_SIG Env e, DEV Term* sp, u32 seq, u32 rn, Term ${ws.join(
     ", Term ")}`, `#define WL_ALL e, sp, seq, rn, ${ws.join(", ")}`,
   `#define WL_TABLE ${entries.map((s) => `WL_X(${s.fid})`).join(" ")
@@ -3273,21 +3275,22 @@ using namespace metal;
 #define STK(I)    sp[(long)(I) * LANE_STEP]
 
 #define WL_RETN(N)  { rn = (N); sp -= LANE_STEP; WL_DYN((u32)STK(0)); }
-#define WL_CONT     STK(-3)
-#define WL_IDX      STK(-2)
 #define WL_POPN(N)  sp -= (N) * LANE_STEP
 #define WL_PUSHN(N) sp += (N) * LANE_STEP
-#define WL_FRAME(T) \
-  u64 wtl = task_tail(T); \
-  STK(0) = e.mem[wtl]; \
-  STK(1) = (e.mem[wtl + 1] >> 32) & 0xFFFF; \
+#define WL_RUN(T, LOAD) \
+  u32 f = term_aux(T), n = fid_arity(f), r = fid_resw(f); \
+  u32 k = r ? n - r : 0; \
+  u64 a = term_loc(T); \
+  STK(0) = e.mem[a + n]; \
+  STK(1) = e.mem[a + n + 1] >> 32; \
   STK(2) = FID_EXIT; \
-  WL_PUSHN(3);
-#define WL_ARGS(A, N) \
-  for (u32 wi = 0; wi < (N); wi += 1) { \
-    STK(wi) = e.mem[(A) + wi]; \
-  } \
-  WL_PUSHN(N);
+  WL_OPEN \
+  LOAD \
+  for (u32 i = 0; i < k; i += 1) STK(i + 3) = e.mem[a + i]; \
+  WL_PUSHN(k + 3); \
+  heap_free(e, cls_fit(n + 2), a); \
+  seq = (seq & 1) | fid_nofk(f) << 1; \
+  WL_DYN(f); }
 #define WL_ROOM(N) \
   if (DEVICE && sp + (N) * CUBE >= e.mem + STAT_OFF + CUBE) { \
     err_post(e.mem, ERR_DEEP); \
@@ -4252,17 +4255,32 @@ INLINE u64 task_node(Env e, u32 fid, Term cont, u32 idx, u32 rem) {
   return loc;
 }
 
+// At handoff, link the host's stacked cuts inside out. Device cuts
+// already live on the heap.
+INLINE u64 task_send(Env e, u32 fid, DEV Term* sp, u32 rem) {
+  u64 loc = task_node(e, fid, 0, 0, rem);
+  u64 end = loc + fid_arity(fid);
+  while (!DEVICE && STK(-1) != FID_EXIT) {
+    u32 f = STK(-1), n = fid_arity(f) - fid_resw(f);
+    WL_POPN(n + 1);
+    u64 a = task_node(e, f, 0, 0, 1);
+    COPY(e.mem + a, sp, n);
+    e.mem[end] = term_tsk(f, a);
+    e.mem[end + 1] |= (u64)n << 32;
+    end = a + fid_arity(f);
+  }
+  e.mem[end] = STK(-3);
+  e.mem[end + 1] |= STK(-2) << 32;
+  return loc;
+}
+
 INLINE u64 task_tail(Term t) {
   return term_loc(t) + fid_arity(term_aux(t));
 }
 
 INLINE Term task_deliver(DEV u64* H, Term cont, u32 idx, THR Term* v, u32 n) {
   u64 at = cont == TERM_HOLE ? H_ROOT_WORD : term_loc(cont) + idx;
-  for (u32 j = 0; j < WL_RESW; j += 1) {
-    if (j < n) {
-      H[at + j] = v[j];
-    }
-  }
+  COPY(H + at, v, n);
   if (cont == TERM_HOLE) {
     a32_store_rel(a32_at(H, H_ROOT_DONE), n + 1);
     return 0;
@@ -4356,23 +4374,8 @@ static Term work_loop(Env e, DEV Term* sp, Term t, u32 seq) {
 ${segs}
 
   WL_CASE(FID_ENTER)
-    Term t = r0;
-    WL_OPEN
-    u32 f   = term_aux(t);
-    u64 a   = term_loc(t);
-    u32 war = fid_arity(f);
-    WL_FRAME(t)
-    seq |= fid_nofk(f) << 1;
-    u32 rw = fid_resw(f);
-    if (rw) {
-      WL_LOAD(a + war - rw, rw)
-      WL_ARGS(a, war - rw)
-    } else {
-      WL_LOAD(a, war)
-    }
-    heap_free(e, cls_fit(war + 2), a);
-    WL_DYN(f);
-  }}
+    WL_RUN(r0, WL_LOAD(a + k, n - k))
+  }
 
   WL_CASE(FID(IO~emit))
     Term x = r0;
@@ -4397,29 +4400,17 @@ ${segs}
   }}
 
   WL_CASE(FID_EXIT)
-    u32  n = rn;
-    Term rv[WL_RESW];
-    WL_SAVE(rv)
-    WL_OPEN
     if (err_seen(e.mem)) {
       return 0;
     }
     WL_POPN(2);
     Term cont = STK(0);
-    u32  idx  = (u32)STK(1);
-    u32  wf   = term_aux(cont);
-    if (cont != TERM_HOLE && fid_resw(wf)) {
-      u64 wa = term_loc(cont);
-      u32 wn = fid_arity(wf);
-      WL_FRAME(cont)
-      seq = (seq & 1) | fid_nofk(wf) << 1;
-      WL_ARGS(wa, wn - n)
-      heap_free(e, cls_fit(wn + 2), wa);
-      WL_TAKE(rv)
-      WL_DYN(wf);
+    Term rv[] = WL_SAVE;
+    if (cont != TERM_HOLE && fid_resw(term_aux(cont))) {
+      WL_RUN(cont, WL_TAKE)
     }
-    return task_deliver(e.mem, cont, idx, rv, n);
-  }}
+    return task_deliver(e.mem, cont, (u32)STK(1), rv, rn);
+  }
 
 #if DEVICE
   default: {
@@ -4456,9 +4447,10 @@ INLINE u32 monk_step(Env e, DEV Term* stk, u32 rg, u32 put0, u32 base, u32 strid
     if (r == 0 || err_seen(H)) {
       return 2;
     }
-    if ((u32)H[task_tail(r) + 1] == 0) {
+    u64 tl = task_tail(r);
+    if ((u32)H[tl + 1] == 0) {
       bool nofk = fid_nofk(term_aux(r));
-      Term k    = H[task_tail(r)];
+      Term k    = H[tl];
       if (stride != 0 && nofk && (DEVICE || k == TERM_HOLE
         || !fid_resw(term_aux(k)) || fid_nofk(term_aux(k)))) {
         ring_push(H, ring_pick(base, stride, cur), r);
@@ -5313,7 +5305,7 @@ OUTLINE Term corpus_eval(u64* H, Term t) {
     }
     if (io_gpu && FID_T[term_aux(t)].bangs) {
       Term cont = H[tl];
-      u32  idx  = (u32)(H[tl + 1] >> 32) & 0xFFFF;
+      u32  idx  = H[tl + 1] >> 32;
       H[tl]     = TERM_HOLE;
       a32_store(a32_at(H, H_CURSOR), 1);
       ring_push(H, 0, t);
