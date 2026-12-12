@@ -3400,15 +3400,13 @@ enum { ERR_RING = 1, ERR_TAGS, ERR_HEAP, ERR_FIDS, ERR_NATS, ERR_RFCS,
 
 #if !DEVICE
 
-static u64*    CORPUS;
-static u64    ALC[CUBE_T][3 * NCLS_ALL] __attribute__((aligned(128)));
-static u32    KEEP_WORDS;
-static u32    CUBE_LOG = 7;
-static u32    bank_lock;
+static u64* CORPUS;
+static u32 KEEP_WORDS, CUBE_LOG = 7, bank_lock;
+static _Thread_local u64 ALC[3 * NCLS_ALL];
+static _Thread_local Term* io_stk;
+static _Thread_local enum { IO_MAIN, IO_SOLO, IO_EVAL } io_lane;
 
-static u32             pool_size;
-static u32             pool_row;
-static u32             pool_done;
+static u32 pool_size, pool_row, pool_done;
 static pthread_mutex_t pool_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  pool_wake = PTHREAD_COND_INITIALIZER;
 static pthread_cond_t  pool_join = PTHREAD_COND_INITIALIZER;
@@ -3433,7 +3431,6 @@ static CUfunction gpu_pso;
 static CUdeviceptr gpu_front;
 #endif
 static bool io_gpu;
-static DEV Term*  io_stk;
 
 static const char* CLI_HELP =
   "usage: %s [+RTS options -RTS] [arguments]\n"
@@ -4405,6 +4402,7 @@ ${segs}
     }
     WL_POPN(2);
     Term cont = STK(0);
+    if (!DEVICE && !cont) return rv[0]; // IO_SOLO root
     u32  idx  = (u32)STK(1);
     u32  wf   = term_aux(cont);
     if (cont != TERM_HOLE && fid_resw(wf)) {
@@ -4693,7 +4691,7 @@ static void* pool_mmap(u64 bytes) {
   return p;
 }
 
-static Term* pool_stack(void) {
+static void pool_stack(void) {
   u64   len = 1ull << 31;
   u64   alt = 4 * SIGSTKSZ;
   char* p   = pool_mmap(len + 16384 + alt);
@@ -4706,7 +4704,7 @@ static Term* pool_stack(void) {
     .sa_flags = SA_ONSTACK | SA_NODEFER };
   sigaction(SIGSEGV, &sa, NULL);
   sigaction(SIGBUS, &sa, NULL);
-  return (Term*)p;
+  io_stk = (Term*)p;
 }
 
 // A wait yields a while before it sleeps, so a short turn pays no wake.
@@ -4726,7 +4724,8 @@ static u32 pool_step(u32 rows) {
   return CUBE_T >> (31 - clz(per < LINE ? per | 1 : LINE));
 }
 
-static u32 pool_rows(Env e, DEV Term* stk) {
+static u32 pool_rows(void) {
+  Env e = { CORPUS, ALC };
   u32 n = 0;
   for (;;) {
     u32 c    = a32_add(&pool_row, 1);
@@ -4743,13 +4742,13 @@ static u32 pool_rows(Env e, DEV Term* stk) {
     }
     a32_acq(&pool_row);
     if (c >> 23 & 1) {
-      row_grow(e, stk, r * CUBE_T, 1, CUBE_T, rows);
+      row_grow(e, io_stk, r * CUBE_T, 1, CUBE_T, rows);
     } else {
       u32 row = r / step * CUBE_T;
       for (u32 rg = row + r % step; rg < row + CUBE_T; rg += step) {
         u32 put0 = a32_load(ring_put(e.mem, rg));
         while (*ring_get(e.mem, rg) != put0) {
-          monk_step(e, stk, rg, put0, rg, 0, NULL);
+          monk_step(e, io_stk, rg, put0, rg, 0, NULL);
         }
       }
     }
@@ -4758,25 +4757,27 @@ static u32 pool_rows(Env e, DEV Term* stk) {
 }
 
 static void* pool_work(void* arg) {
-  Term* stk  = pool_stack();
-  u32   seen = 0;
+  pool_stack();
+  u32 seen = 0;
   for (;;) {
     POOL_WAIT(a32_load(&pool_row) >> 24 == seen, pool_wake)
-    seen = pool_rows((Env){ CORPUS, ALC[(uintptr_t)arg] }, stk);
+    seen = pool_rows();
   }
 }
 
-OUTLINE void pool_open(void) {
-  static bool up;
-  if (up) {
-    return;
+static void pool_start(void* (*work)(void*)) {
+  pthread_t tid;
+  if (pthread_create(&tid, NULL, work, NULL)) {
+    err_fail("pthread_create");
   }
-  up = true;
-  for (u32 w = 1; w < pool_size; w += 1) {
-    pthread_t tid;
-    if (pthread_create(&tid, NULL, pool_work, (void*)(uintptr_t)w)) {
-      err_fail("pthread_create");
-    }
+  pthread_detach(tid);
+}
+
+OUTLINE void pool_open(void) {
+  static u32 workers = 1;
+  while (workers < pool_size) {
+    pool_start(pool_work);
+    workers += 1;
   }
 }
 
@@ -4819,7 +4820,7 @@ OUTLINE void pool_turn(bool grow, u32 rows) {
   a32_store_rel(&pool_row, turn << 24 | grow << 23 | n << 15);
   pthread_cond_broadcast(&pool_wake);
   pthread_mutex_unlock(&pool_lock);
-  pool_rows((Env){ CORPUS, ALC[0] }, io_stk);
+  pool_rows();
   POOL_WAIT(a32_load_acq(&pool_done) != 0, pool_join)
 }
 
@@ -5205,7 +5206,7 @@ static void cube_run(u64* H, bool gpu) {
       u32 rows = f;
       u32 want = (pool_size - 1) / (CUBE_T / LINE) + 1;
       if (f < want) {
-        u32 cur = row_grow((Env){ H, ALC[0] }, io_stk, 0, CUBE_G, want, f);
+        u32 cur = row_grow((Env){ H, ALC }, io_stk, 0, CUBE_G, want, f);
         rows = cur > f ? cur : f;
       }
       for (u32 g = f; g != 0 && f < CUBE;
@@ -5300,7 +5301,12 @@ static u64* corpus_setup(bool gpu, long threads, u64 bytes) {
 }
 
 OUTLINE Term corpus_eval(u64* H, Term t) {
-  Env  e = { H, ALC[0] };
+  Env e = { H, ALC };
+  // While IO.eval owns the pool, the loop returns directly, not via H_ROOT_WORD.
+  if (io_lane == IO_SOLO) {
+    H[task_tail(t)] = 0;
+    return work_loop(e, io_stk, t, 1);
+  }
   Term rv[WL_RESW];
   while ((t = work_loop(e, io_stk, t, !BANGS && pool_size == 1)) != 0) {
     u64 tl = task_tail(t);
@@ -5310,7 +5316,7 @@ OUTLINE Term corpus_eval(u64* H, Term t) {
       cube_run(H, false);
       break;
     }
-    if (io_gpu && FID_T[term_aux(t)].bangs) {
+    if (io_gpu && io_lane == IO_MAIN && FID_T[term_aux(t)].bangs) {
       Term cont = H[tl];
       u32  idx  = (u32)(H[tl + 1] >> 32) & 0xFFFF;
       H[tl]     = TERM_HOLE;
@@ -5634,8 +5640,7 @@ static Term io_err(Env e, u32 code, const char* text) {
 
 static pthread_mutex_t io_gate = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  io_bell = PTHREAD_COND_INITIALIZER;
-static u32             io_busy;
-static u32             io_size;
+static u32             io_busy, io_size;
 static int             io_wake_fd[2];
 
 static void io_take(Env e) {
@@ -5644,9 +5649,9 @@ static void io_take(Env e) {
   while ((n = read(io_wake_fd[0], acts, sizeof acts)) > 0) {
     for (u32 i = 0; i < (u32)n / sizeof(IoWork*); i += 1) {
       IoWork* a = acts[i];
-      a->item   = a->pack(e, a);
-      io_push(&io_runs, a);
       io_busy -= 1;
+      a->item = a->pack(e, a);
+      io_push(&io_runs, a);
     }
   }
 }
@@ -5670,11 +5675,7 @@ static Term io_work(IoWork* w, IoCall call, IoPack pack) {
   w->pack  = pack;
   io_busy += 1;
   if (io_busy > io_size && io_size < IO_HELP) {
-    pthread_t tid;
-    if (pthread_create(&tid, NULL, io_help, NULL)) {
-      err_fail("pthread_create");
-    }
-    pthread_detach(tid);
+    pool_start(io_help);
     io_size += 1;
   }
   pthread_mutex_lock(&io_gate);
@@ -5792,12 +5793,16 @@ static Term f32_read(Env e, Term s) {
 // Run
 // ===
 
+static Term io_apply(Env e, Term f, Term x) {
+  u64 ap = task_node(e, FID(Clo~apply), TERM_HOLE, 0, 0);
+  e.mem[ap]     = f;
+  e.mem[ap + 1] = x;
+  return corpus_eval(e.mem, term_tsk(FID(Clo~apply), ap));
+}
+
 static void io_step(Env e, IoWork* a) {
   for (u32 step = 0; step < 64; step += 1) {
-    u64  ap  = task_node(e, FID(Clo~apply), TERM_HOLE, 0, 0);
-    e.mem[ap]     = a->cont;
-    e.mem[ap + 1] = a->item;
-    Term req = corpus_eval(e.mem, term_tsk(FID(Clo~apply), ap));
+    Term req = io_apply(e, a->cont, a->item);
     u32  c   = term_aux(req);
     if (c == CID(Emit)) {
       term_drop(e, req);
@@ -5829,8 +5834,8 @@ static void io_step(Env e, IoWork* a) {
 }
 
 OUTLINE void io_loop(u64* H) {
-  Env e = { H, ALC[0] };
-  io_stk = pool_stack();
+  Env e = { H, ALC };
+  pool_stack();
   signal(SIGPIPE, SIG_IGN);
   if (pipe(io_wake_fd) || fcntl(io_wake_fd[0], F_SETFL, O_NONBLOCK)) {
     err_fail("the event loop failed to open");
