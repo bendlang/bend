@@ -34,13 +34,12 @@ static void reuse_large(Env e, u32 cls) {
     "a large free left a local generation");
 }
 
-// Smaller blocks keep their one-block or two-block generations.
+// Smaller blocks keep their generations.
 static void reuse_small(Env e, u32 cls) {
   u64 rows[2][3 * NCLS_ALL] = {0};
   Env a = {e.mem, rows[0]}, b = {e.mem, rows[1]};
-  u64 blocks[4];
   u32 keep = KEEP(cls);
-  reuse_need(2 * keep <= 4, "a small generation outgrew the check");
+  u64 blocks[2 * keep];
   for (u32 i = 0; i < 2 * keep; i += 1) blocks[i] = heap_alloc(a, cls);
   u32 bank = bank_at(e.mem, cls)->rd;
   for (u32 i = 0; i < keep; i += 1) {
@@ -76,14 +75,49 @@ static void reuse_small(Env e, u32 cls) {
   }
 }
 
+// Release the middle last, forcing a two-sided join. Leave the small
+// blocks interspersed in time (not in memory) live across both phases.
+static void reuse_runs(Env e) {
+  u64 row[3 * NCLS_ALL] = {0};
+  Env b = {e.mem, row};
+  u64 tiles[64], small[64];
+  for (u32 i = 0; i < 64; ++i) {
+    tiles[i] = heap_alloc(e, 11);
+    small[i] = heap_alloc(e, 7);
+    e.mem[small[i]] = i + 1;
+  }
+  u32 bump = a32_load(a32_at(e.mem, H_BUMP));
+  for (u32 i = 0; i < 64; ++i) heap_free(e, 11, tiles[i ^ 31]);
+  u64 big = heap_alloc(b, 17);
+  reuse_need(a32_load(a32_at(e.mem, H_BUMP)) == bump,
+    "free tiles did not join across lanes");
+  heap_free(b, 17, big);
+  for (u32 i = 0; i < 64; ++i) {
+    tiles[i] = heap_alloc(e, 11);
+    e.mem[tiles[i] + 2047] = i;
+  }
+  reuse_need(a32_load(a32_at(e.mem, H_BUMP)) == bump,
+    "the large run did not split");
+  for (u32 i = 0; i < 64; ++i) {
+    reuse_need(e.mem[small[i]] == i + 1 && e.mem[tiles[i] + 2047] == i,
+      "split blocks overlapped live data");
+    heap_free(e, 7, small[i]);
+    heap_free(e, 11, tiles[i]);
+  }
+}
+
 Term heap_large_reuse_run(Env e, Term* f, IoWork* w) {
   u32 cls = cls_fit(CAP_WORDS);
+  if (!io_gpu) reuse_runs(e);
   reuse_large(e, cls);
   reuse_large(e, cls + 2);
-  reuse_small(e, cls_fit(KEEP_WORDS) - 1);
   if (KEEP_WORDS < CAP_WORDS) {
+    reuse_small(e, cls_fit(KEEP_WORDS) - 1);
     reuse_small(e, cls_fit(KEEP_WORDS));
     reuse_small(e, cls - 1);
+  } else {
+    reuse_large(e, RUN_CLASS);
+    reuse_small(e, RUN_CLASS - 1);
   }
   return term_pak(CID(Unit), 0);
 }
