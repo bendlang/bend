@@ -25,7 +25,7 @@ function file_read_room(fs, file, len, line, offset) {
   return Math.max(Math.min(len, room), 1);
 }
 
-function file_read_with(file, max, offset, pack, line = false) {
+function file_read_result(file, max, offset, pack, line) {
   const fs = require("fs");
   const len = Math.min(max, 2147483647);
   let b = new Uint8Array(file_read_room(fs, file, len, line, offset));
@@ -48,7 +48,7 @@ function file_read_with(file, max, offset, pack, line = false) {
         continue;
       }
       if (got === 0) {
-        return io_tup(file, io_fail(Math.abs(e.errno ?? 5)));
+        return io_fail(Math.abs(e.errno ?? 5));
       }
       break;
     }
@@ -57,7 +57,11 @@ function file_read_with(file, max, offset, pack, line = false) {
     }
     got += n;
   } while (got < len && !(line && b[got - 1] === 10));
-  return io_tup(file, io_done(pack(b, got)));
+  return io_done(pack(b, got));
+}
+
+function file_read_with(file, max, offset, pack, line = false) {
+  return io_tup(file, file_read_result(file, max, offset, pack, line));
 }
 
 function file_read(file, max, k) {
@@ -80,6 +84,30 @@ function file_read_at(file, offset, max, k) {
     () => file_read_with(file, max, offset, io_list), 0);
 }
 
+function file_read_packed_at(file, offset, n, words, k) {
+  if (n > 4 * words.length) {
+    return io_tup(file, words, io_fail(22));
+  }
+  function pack(b, got) {
+    const view = new DataView(b.buffer, b.byteOffset, got);
+    let i = 0;
+    for (; i + 4 <= got; i += 4) {
+      words[i / 4] = view.getUint32(i, true);
+    }
+    if (i < got) {
+      let last = 0;
+      for (let j = got; j > i; j--) {
+        last = last << 8 | b[j - 1];
+      }
+      words[i / 4] = last;
+    }
+    return got;
+  }
+  io_park_on(undefined, 0, k,
+    () => io_tup(file, words, file_read_result(file, n, offset, pack, false)), 0);
+}
+
+io_eff(CID(File.read_packed_at), file_read_packed_at);
 io_eff(CID(File.read), file_read);
 io_eff(CID(File.read_line), file_read_line);
 io_eff(CID(File.read_bytes), file_read_bytes);

@@ -398,6 +398,15 @@ def File.read_at(file: File, offset: U32, max: U32) ->
   import "./effs/file_read.c"
   import "./effs/file_read.js"
 
+# Read up to n bytes (at most 2^31-1) into words, four per U32, low byte first.
+# A partial last word is zero-padded; later words are left alone. Both
+# packed operations return the file, the array and the byte count or error.
+# They leave the file position alone and reject n past the array's capacity.
+def File.read_packed_at(file: File, offset: U32, n: U32, words: Array<U32>) ->
+  IO(File & (Array<U32> & Result<&1, &1, U32 & String, U32>)):
+  import "./effs/file_read.c"
+  import "./effs/file_read.js"
+
 def File.size(file: File) ->
   IO(File & Result<&1, &1, U32 & String, U32>):
   import "./effs/file_size.c"
@@ -418,6 +427,14 @@ def File.write_bytes(file: File, data: List<&2, U32>) ->
 # A Fail may leave a prefix of the bytes written.
 def File.write_at(file: File, offset: U32, data: List<&2, U32>) ->
   IO(File & Result<&1, &1, U32 & String, Unit>):
+  import "./effs/file_write.c"
+  import "./effs/file_write.js"
+
+# Write the first n bytes of words, low byte first, at a byte offset.
+# As with write_at, an append handle is refused and a Fail may have
+# written a prefix. The array is returned unchanged.
+def File.write_packed_at(file: File, offset: U32, n: U32, words: Array<U32>) ->
+  IO(File & (Array<U32> & Result<&1, &1, U32 & String, U32>)):
   import "./effs/file_write.c"
   import "./effs/file_write.js"
 
