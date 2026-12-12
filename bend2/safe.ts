@@ -7,9 +7,9 @@
 // inside a type, it carries down the type bend2 checked it at: a lambda's
 // codomain or a match arm's constructor fields.
 // bend2 converts functions up to η; the kernel does not, and unfolds
-// defs only at applications. Emit functions η-long so the kernel can
-// compare both sides of an equation under their binders, where that form
-// is finite.
+// defs only at applications. Expand functions where finite, except that
+// a matched field is a bare variable in the kernel's goal. Keep it so
+// wherever it flows, including through a helper's parameters.
 //
 // A datatype D<ps> with constructors cs is two defs: D.arms(ps, t)
 // switches on the tag t and gives the Σ chain of that constructor's
@@ -62,7 +62,7 @@ type Of<K extends HTerm["$"]> = Extract<HTerm, { $: K }>;
 
 // a kernel term; a binder names its variable by its level
 type O =
-  | { $: "Var"; l: number }
+  | { $: "Var"; l: number; src?: string }
   | { $: "Ref"; k: string }
   | { $: "Ann"; x: O; T: O }
   | { $: "Let"; q: Q; l: number; v: O; f: O }
@@ -82,7 +82,7 @@ type O =
   | { $: "Rfl" }
   | { $: "Rwt"; e: O; l: number; P: O; f: O };
 
-const vr = (l: number): O => ({ $: "Var", l });
+const vr = (l: number, src?: string): O => ({ $: "Var", l, src });
 const ref = (k: string): O => ({ $: "Ref", k });
 const lab = (k: string): O => ({ $: "Lab", k });
 
@@ -111,6 +111,7 @@ type Scope = {
   d: number;     // bend2's depth
   D: number;     // the kernel's depth
   cols: Cols;    // the tree's columns left
+  col?: number;  // the next parameter of a def's tree
   self: string;  // the def's kernel name
   empty: O[];    // the refutations at hand (a live variable of an empty type)
   sub: boolean;  // a self-call's argument: a word literal stays a constructor, which the kernel compares to a pattern
@@ -139,6 +140,9 @@ type Safe = {
   uses: WeakMap<O, Map<number, number>>; // each kernel term's live uses, kept once counted
   fin: Map<string, boolean>;            // each call's verdict: η-long or whole (see eta_finite)
   keys: WeakMap<HTerm, string[]>;       // each type's key there, by depth
+  flow: Record<string, Set<string>>;    // forwarded parameters; "" for fields and rewrite endpoints
+  long: Set<string>;                    // parameters compared under binders
+  cuts: WeakMap<O, O | null>;           // η contractions, inside out
 };
 
 // a model search's fuel left, its round's depth, and whether that round
@@ -215,7 +219,8 @@ function safe_book(book: Book): Out {
 function safe_pass(book: Book, groups: Map<Name, Group>, inst: Safe["inst"]): Out | null {
   const g0 = groups.size;
   const e: Safe = { book, mb: { ...book, tlds: Object.create(book.tlds) as Book["tlds"] }, out: [], names: new Map(), seen: new Set(),
-    todo: [], taken: new Set(), fail: new Map(), log: [], groups, inst, stack: [], going: new Set(), grew: false, consts: new Map(), uses: new WeakMap(), fin: new Map(), keys: new WeakMap() };
+    todo: [], taken: new Set(), fail: new Map(), log: [], groups, inst, stack: [], going: new Set(), grew: false, consts: new Map(), uses: new WeakMap(), fin: new Map(), keys: new WeakMap(),
+    flow: {}, long: new Set(), cuts: new WeakMap() };
   const roots: Array<[Name, string[], string | null]> = [];
   for (const k of [...new Set([...book.order].reverse())].reverse().filter((k) => book.tlds[k].b !== true)) {
     const m = trail(e);
@@ -231,8 +236,8 @@ function safe_pass(book: Book, groups: Map<Name, Group>, inst: Safe["inst"]): Ou
       roots.push([k, [n], null]);
     }
   }
-  for (let it = e.todo.pop(); it !== undefined; it = e.todo.pop()) {
-    item_try(e, it[0], it[1]);
+  while (e.todo.length) {
+    item_try(e, ...e.todo.pop()!);
   }
   if (e.grew || groups.size > g0 && [...e.names.keys()].some((key) => key[0] !== "\t" && groups.has(key.split("\n")[0]))) {
     return null;
@@ -287,8 +292,8 @@ function root_emit(e: Safe, k: Name): [string[], string | null] {
   // the check of k's instances after the columns cs of T, at depth d
   const go = (T: HTerm, cs: Cols, d: number): O => {
     const j = cs.length;
-    const F = j === tld.n ? null : wnf(e.book, T);
-    if (F?.$ !== "All") {
+    const F = j === tld.n ? null : all_of(e, T);
+    if (!F) {
       const n = item_try(e, k, cs);
       ns.push(n);
       return G == null ? ref(n) : { $: "Ann", x: ref(n), T: apps(vr(0), ps.map(([q], j) => [q, col(cs[j] as HTerm)])) };
@@ -447,7 +452,7 @@ function def_emit(e: Safe, k: Name, cols: Cols, n: string, tld: Def): void {
   const { s, xs, T } = tele_open(e, { ...scope_nil(), self: n }, tld.T, cols, tld.x);
   const t = tld.e !== undefined ? null : ((Object.hasOwn(e.mb.tlds, k) ? (e.mb.tlds[k] as Def).v : model(e, T))
     ?? oos("no model for " + (tld.i === undefined ? "" : (tld.b === true ? "base's" : "the") + " foreign def ") + B.name_key(k)));
-  e.out.push([n, term(e, s, T, false), t === null ? arm(e, s, k, xs, []) : tree(e, s, t, []), t !== null]);
+  e.out.push([n, term(e, s, T, false, 0), t === null ? arm(e, s, k, xs, []) : tree(e, s, t, []), t !== null]);
 }
 
 // D.arms and D, at D's specialized arguments
@@ -479,8 +484,8 @@ function adt_emit(e: Safe, cols: Cols, n: string, tld: ADT): void {
 function tele_open(e: Safe, s: Scope, T: HTerm, cols: Cols, n: number) {
   const r = { s, ps: [] as Binder[], xs: [] as HTerm[], T };
   for (let j = 0; j < n; j++) {
-    const F = wnf(e.book, r.T);
-    if (F.$ !== "All") {
+    const F = all_of(e, r.T);
+    if (!F) {
       break;
     }
     const q = quant(F.q);
@@ -497,8 +502,8 @@ function tele_open(e: Safe, s: Scope, T: HTerm, cols: Cols, n: number) {
 
 // a λ column at A, bare so it β-reduces, its body typed at A's codomain
 function lam_typed(e: Safe, v: HTerm, A: HTerm): HTerm {
-  const G = wnf(e.book, A);
-  return v.$ === "Lam" && G.$ === "All" ? B.Lam(v.k, v.i, (x: HTerm) => lam_typed(e, v.f(x), G.B(x)), v.s, v.q) : typed(v, A);
+  const G = all_of(e, A);
+  return v.$ === "Lam" && G ? B.Lam(v.k, v.i, (x: HTerm) => lam_typed(e, v.f(x), G.B(x)), v.s, v.q) : typed(v, A);
 }
 
 // Specialize
@@ -531,25 +536,23 @@ function subst(t: HTerm, d: number, f: (o: Record<string, unknown>) => HTerm | u
 
 // Model
 // -----
-// A model is built from λs, constructors, Unit or reflexivity, reading
-// opaque defs at their models. Each constructor field needs one, and a
-// datatype already on the path is skipped, so an empty type has none. A
-// live variable of the goal type is the codomain's own, used once: the
-// projection pass tries it before constructors ({a == sub(add(a, b), b)}
-// needs it; commutativity can use constants). If both passes fail, a
-// checked def of the type stands in (a body, no ~ parameters, not
-// @unsafe), which the kernel checks too.
+// Models use λs, Unit, reflexivity and constructors with a model per
+// field, skipping datatypes already on the path. Opaque defs stand for
+// their models. Try constants first (commutativity), then project a live
+// variable once into its codomain ({a == sub(add(a, b), b)}). Failing
+// both, try a checked, safe non-template def of the type.
 
 function model(e: Safe, T: HTerm): HTerm | null {
   const m = model_by(e, T, false) ?? model_by(e, T, true);
-  if (m !== null) {
-    return m;
+  if (!m) {
+    for (const k of Object.keys(e.book.tlds)) {
+      const d = e.book.tlds[k];
+      if (d.$ === "Def" && d.e && !d.x && !d.u && B.term_compare("EQ", e.mb, d.T, T)) {
+        return B.Ref(k);
+      }
+    }
   }
-  const k = Object.keys(e.book.tlds).find((n) => {
-    const d = e.book.tlds[n];
-    return d.$ === "Def" && d.e !== undefined && d.x === 0 && d.u !== true && B.term_compare("EQ", e.mb, d.T, T, 0);
-  });
-  return k === undefined ? null : B.Ref(k);
+  return m;
 }
 
 // the ~ arguments of k's first instance whose arguments all fit, each at
@@ -560,8 +563,8 @@ function inst_pick(e: Safe, k: Name): HTerm[] | null {
     if (x === undefined) {
       return true;
     }
-    const F = wnf(e.mb, T);
-    return F.$ === "All" && fit(e, k, x, F.A) !== null && fits(F.B(x), xs);
+    const F = B.tele_open(e.mb, T);
+    return F !== null && fit(e, k, x, F.A) !== null && fits(F.B(x), xs);
   };
   return [...e.inst.values()].find(([t, xs]) => t === k && fits(e.book.tlds[k].T, xs))?.[1] ?? null;
 }
@@ -686,9 +689,7 @@ function scope_nil(): Scope {
 // binds the next bend2 variable to o, or to its original term v when
 // specialized or inlined
 function scope_bind(s: Scope, o: O, T: HTerm | null, v?: HTerm): Scope {
-  const c = s.c.slice();
-  c[s.d] = { o, T, v };
-  return { ...s, c, d: s.d + 1 };
+  return { ...s, c: [...s.c, { o, T, v }], d: s.d + 1 };
 }
 
 // a kernel binder with no bend2 variable, at its tentative quantity q, if
@@ -702,15 +703,16 @@ function scope_hide(s: Scope, q?: Q): Scope {
   return { ...s, D: s.D + 1, kq };
 }
 
-function scope_var(s: Scope, T: HTerm | null, q?: Q): Scope {
-  return scope_bind(scope_hide(s, q), vr(s.D), T);
+function scope_var(s: Scope, T: HTerm | null, q?: Q, col?: number | null): Scope {
+  const src = col === null ? "" : col === undefined ? undefined : s.self + " " + col;
+  return scope_bind(scope_hide(s, q), vr(s.D, src), T);
 }
 
 // the kernel variable at level a stands at level b from here on
 function scope_move(s: Scope, a: number, b: number): Scope {
-  const mv = (o: O): O => o.$ === "Var" ? (o.l === a ? vr(b) : o)
+  const mv = (o: O): O => o.$ === "Var" ? (o.l === a ? { ...o, l: b } : o)
     : Object.fromEntries(Object.entries(o).map(([k, v]) => [k, is_o(v) ? mv(v) : v])) as O;
-  return { ...s, c: s.c.map((x) => x === undefined ? x : { ...x, o: mv(x.o) }), empty: s.empty.map(mv),
+  return { ...s, c: s.c.map((x) => ({ ...x, o: mv(x.o) })), empty: s.empty.map(mv),
     tags: s.tags.flatMap((t) => t === a ? [t, b] : [t]) };
 }
 
@@ -729,13 +731,8 @@ function convoy_bind(e: Safe, s: Scope, cv: number[], f: (s: Scope) => O): O {
 
 // a term without its type wrappers, and the type the outermost gives
 function open(t: HTerm): [HTerm, HTerm | null] {
-  let T: HTerm | null = null;
-  let x = B.term_force(t);
-  while (x.$ === "Ann") {
-    T ??= B.term_force(x.T);
-    x = B.term_force(x.x);
-  }
-  return [x, T];
+  const x = B.term_force(t);
+  return [B.term_strip(x), x.$ === "Ann" ? B.term_force(x.T) : null];
 }
 
 function node(x: HTerm): x is Of<"Lam" | "Mat" | "Efq"> {
@@ -745,14 +742,14 @@ function node(x: HTerm): x is Of<"Lam" | "Mat" | "Efq"> {
 // a spine's head and arguments, through type wrappers
 function unapply(t: HTerm): [HTerm, HTerm[]] {
   const xs: HTerm[] = [];
-  let x = B.term_strip(t);
-  let h = t;
-  while (x.$ === "App") {
+  for (;;) {
+    const x = B.term_strip(t);
+    if (x.$ !== "App") {
+      return [t, xs.reverse()];
+    }
     xs.push(x.x);
-    h = x.f;
-    x = B.term_strip(x.f);
+    t = x.f;
   }
-  return [h, xs.reverse()];
 }
 
 // Tree
@@ -763,46 +760,46 @@ function unapply(t: HTerm): [HTerm, HTerm[]] {
 // the field off its chain, and a chain done splits off its unit
 function tree(e: Safe, s: Scope, t: HTerm, fs: Chain[]): O {
   const top = fs.at(-1);
-  if (top !== undefined && top.n === 0) {
+  if (top?.n === 0) {
     return unit(convoy_bind(e, s, top.cv, (s2) => tree(e, s2, t, fs.slice(0, -1))));
   }
   const [x, T] = open(t);
   const all = all_of(e, T);
   // a specialized column takes its argument: a λ binds it (no kernel
   // binder), a match goes to the arm it takes, whose fields it binds so
-  const v = top === undefined ? s.cols[0] ?? null : null;
-  if (v !== null && x.$ === "Lam") {
+  const v = top ? null : s.cols[0];
+  if (v && x.$ === "Lam") {
     const s2 = scope_bind({ ...s, cols: s.cols.slice(1) }, { $: "Efq" }, all?.A ?? null, v);
     return tree(e, s2, x.f(B.Var(x.k, s.d)), fs);
   }
-  if (v !== null && node(x)) {
+  if (v && node(x)) {
     const [h, vs] = pick(e, x, v);
     return tree(e, { ...s, cols: [...vs, ...s.cols.slice(1)] }, h, fs);
   }
   // a leaf of a function type goes η-long if finite (see the header),
   // and a chain splits its fields under λs
   if (!node(x)) {
-    if (all !== null && (top !== undefined || v !== null || eta_finite(e, T!, s.d))) {
+    if (all && (top || v || eta_finite(e, T!, s.d))) {
       return tree(e, s, eta(t, all), fs);
     }
-    return top === undefined ? term(e, s, t, true) : oos("a match arm with no known type");
+    return top ? oos("a match arm with no known type") : term(e, s, t, true);
   }
   // inside a chain, split the field off first; else take the column
-  const fs2 = top === undefined ? fs : [...fs.slice(0, -1), { ...top, n: top.n - 1 }];
-  const wrap = (o: O): O => top === undefined ? o : { $: "Prj", h: o };
-  const s1 = top === undefined ? { ...s, cols: s.cols.slice(1) } : s;
-  const q = all === null ? 1 : quant(all.q);
+  const fs2 = top ? [...fs.slice(0, -1), { ...top, n: top.n - 1 }] : fs;
+  const wrap = (o: O): O => top ? { $: "Prj", h: o } : o;
+  const s1 = top ? s : { ...s, cols: s.cols.slice(1), col: s.col === undefined ? undefined : s.col + 1 };
+  const q = all ? quant(all.q) : 1;
   if (x.$ === "Lam") {
     const l = s.D;
-    const empty: O[] = q > 0 && all !== null && no_ctr_left(e, all.A) ? [...s.empty, { $: "App", q: 1, f: { $: "Prj", h: { $: "Efq" } }, x: vr(l) }] : s.empty;
-    const s2 = scope_var({ ...s1, empty }, all?.A ?? null, q);
+    const empty: O[] = q > 0 && all && no_ctr_left(e, all.A) ? [...s.empty, { $: "App", q: 1, f: { $: "Prj", h: { $: "Efq" } }, x: vr(l) }] : s.empty;
+    const s2 = scope_var({ ...s1, empty }, all?.A ?? null, q, top ? null : s.col);
     const y: HTerm = B.Var(x.k, s.d);
     const f = tree(e, s2, typed(x.f(y), all?.B(y)), fs2);
     // bend2 checks a ~ argument dead, so its λ may use a linear variable
     // twice: it matches the variable once and rebuilds it at each use,
     // unless its type reduces to Data (a match-refined view): copied
-    const A = q === 1 && all !== null && (o_uses(e, f).get(l) ?? 0) > 1 && kind(e, s, all.A) === 1 ? wnf(e.book, all.A) : null;
-    if (all !== null && A !== null && A.$ !== "Eql" && kind(e, s, A) !== 2) {
+    const A = q === 1 && all && (o_uses(e, f).get(l) ?? 0) > 1 && kind(e, s, all.A) === 1 ? wnf(e.book, all.A) : null;
+    if (all && A && A.$ !== "Eql" && kind(e, s, A) !== 2) {
       return tree(e, s, rebuild(e, s, x, all) ?? oos("a λ that uses a variable twice, of a type whose fields are not Data (a ~ argument)"), fs);
     }
     return wrap(lams(e, [[q, l]], f));
@@ -826,7 +823,7 @@ function tree(e: Safe, s: Scope, t: HTerm, fs: Chain[]): O {
   const use = (l: number) => us.get(l) ?? 0;
   // a q=1 variable used in two arms rides into them, unless it is Data:
   // then its binder copies it (a q=2 λ)
-  const data = (l: number) => s.c.some((b) => b?.o.$ === "Var" && b.o.l === l && b.T !== null && kind(e, s, b.T) === 2);
+  const data = (l: number) => s.c.some((b) => b.o.$ === "Var" && b.o.l === l && b.T && kind(e, s, b.T) === 2);
   const cv0 = s.kq.flatMap((k, l) => k === 1 && l < s.D && use(l) > 1 && !data(l) ? [l] : []);
   // a default's tag and fields go together: the fields' type names the tag
   const cv1 = [...new Set(cv0.flatMap((l) => s.tags.includes(l) ? [l, l + 1] : s.tags.includes(l - 1) ? [l - 1, l] : [l]))];
@@ -834,11 +831,11 @@ function tree(e: Safe, s: Scope, t: HTerm, fs: Chain[]): O {
   // a type that names one riding, rides too (at its own quantity): left
   // out, its type names the levels outside
   const cv = s.c.reduce<number[]>((vs, b, i) => {
-    if (vs.length === 0 || b === undefined || b.T === null) {
+    if (vs.length === 0 || !b.T) {
       return vs;
     }
     const ls = [...o_uses(e, b.o).keys()].filter((l) => !vs.includes(l));
-    const js = ls.some((l) => us.has(l)) ? s.c.flatMap((x, j) => j < i && x !== undefined && [...o_uses(e, x.o).keys()].some((l) => vs.includes(l)) ? [j] : []) : [];
+    const js = ls.some((l) => us.has(l)) ? s.c.flatMap((x, j) => j < i && [...o_uses(e, x.o).keys()].some((l) => vs.includes(l)) ? [j] : []) : [];
     return js.length > 0 && mentions(B.term_lower(b.T, s.d), (k) => js.includes(k)) ? [...vs, ...ls] : vs;
   }, cv1).sort((a, b) => a - b);
   if (s.dry) {
@@ -857,7 +854,7 @@ function swi(e: Safe, s: Scope, t: HTerm, T: HTerm | null, fs: Chain[], cv: numb
   const all = all_of(e, U ?? T);
   switch (x.$) {
     case "Efq": {
-      if (all === null || no_ctr_left(e, all.A) || s.empty.length === 0) {
+      if (!all || !s.empty.length || no_ctr_left(e, all.A)) {
         return { $: "Efq" };
       }
       // tags remain, but a live tag in scope is of the empty enum
@@ -872,8 +869,8 @@ function swi(e: Safe, s: Scope, t: HTerm, T: HTerm | null, fs: Chain[], cv: numb
       return { $: "Mat", k: name_tt(x.k), h, m };
     }
     default: {
-      if (all === null) {
-        return oos("a default arm with no known type");
+      if (!all) {
+        oos("a default arm with no known type");
       }
       const q = quant(all.q);
       const l = s.D;
@@ -897,19 +894,19 @@ function lams2(q: Q, l: number, b: O): O {
 // the goals of a bare match of type all: c's arm at c's fields, then
 // all's codomain at c{fields}; the other arms at the datatype less c
 function goals(e: Safe, all: Of<"All"> | null, c: B.Ctr): [HTerm | null, HTerm | null] {
-  const A = all === null ? null : wnf(e.book, all.A);
-  if (all === null || A?.$ !== "ADT") {
+  const A = all && wnf(e.book, all.A);
+  if (!all || A?.$ !== "ADT") {
     return [null, null];
   }
   const go = (U: HTerm, xs: HTerm[]): HTerm => {
-    const F = wnf(e.book, U);
-    return F.$ === "All" ? B.All(F.q, F.k, F.i, F.A, (x: HTerm) => go(F.B(x), [...xs, x])) : all.B(B.Ctr(c.k, xs));
+    const F = all_of(e, U);
+    return F ? B.All(F.q, F.k, F.i, F.A, (x: HTerm) => go(F.B(x), [...xs, x])) : all.B(B.Ctr(c.k, xs));
   };
   return [go(fill(e.book, c.T, A.x), []), { ...all, A: { ...A, r: [...A.r, c.k] } }];
 }
 
 function typed(t: HTerm, T?: HTerm | null): HTerm {
-  return T == null || open(t)[1] !== null ? t : B.Ann(t, T);
+  return !T || B.term_force(t).$ === "Ann" ? t : B.Ann(t, T);
 }
 
 // the arm of the λ-match t that the closed constructor v takes, and
@@ -935,12 +932,12 @@ function rebuild(e: Safe, s: Scope, x: Of<"Lam">, all: Of<"All">): HTerm | null 
     return null;
   }
   const data = (U: HTerm): boolean => {
-    const G = wnf(e.book, U);
-    return G.$ !== "All" || kind(e, s, wnf(e.book, G.A)) === 2 && data(G.B(B.Var(G.k, -1)));
+    const G = all_of(e, U);
+    return !G || kind(e, s, wnf(e.book, G.A)) === 2 && data(G.B(B.Var(G.k, -1)));
   };
   const branch = (k: Name, U: HTerm, xs: HTerm[]): HTerm => {
-    const G = wnf(e.book, U);
-    return G.$ !== "All" ? x.f(B.Ann(B.Ctr(k, xs), F)) : B.Lam(G.k, 0, (v: HTerm) => branch(k, G.B(v), [...xs, v]));
+    const G = all_of(e, U);
+    return !G ? x.f(B.Ann(B.Ctr(k, xs), F)) : B.Lam(G.k, 0, (v: HTerm) => branch(k, G.B(v), [...xs, v]));
   };
   const cs = (e.book.tlds[F.k] as ADT).c.filter((c) => !F.r.includes(c.k)).map((c): [Name, HTerm] => [c.k, fill(e.book, c.T, F.x)]);
   return cs.every(([, U]) => data(U)) ? B.Ann(cs.reduceRight<HTerm>((m, [k, U]) => B.Mat(k, branch(k, U, []), m), B.Efq()), all) : null;
@@ -950,36 +947,36 @@ function fill(b: Book, T: HTerm, xs: HTerm[]): HTerm {
   return B.tele_fill(b, T, xs, B.ctx_nil());
 }
 
-function wnf(b: Book, T: HTerm): HTerm {
-  return B.term_wnf(b, T);
-}
+const wnf = B.term_wnf;
 
 function all_of(e: Safe, T: HTerm | null): Of<"All"> | null {
-  const G = T === null ? null : wnf(e.book, T);
-  return G?.$ === "All" ? G : null;
+  return T && B.tele_open(e.book, T);
 }
 
-// whether T's η-long form is finite. A call (a type not headed by a ∀, at
-// its arguments' data, keyed by its own binders) goes whole if it embeds
-// a call of its def it unfolds from: it repeats or grows, as every endless
-// path does. Others go η-long once the calls in their ∀s are decided, so
-// never lead back to themselves; a ∀, walked once, is finite
+// A call (non-∀, keyed by its argument data and own binders) stays
+// whole if it embeds an earlier call of its def: every endless path
+// repeats or grows. Decide the calls in a ∀ before marking it finite.
 function eta_finite(e: Safe, T0: HTerm, d: number, up: Array<{ r: string; x: B.LTerm; z: number }> = []): boolean {
   const ks = e.keys.get(T0) ?? e.keys.set(T0, []).get(T0)!;
+  const cached = e.fin.get(ks[d]);
+  if (cached !== undefined) {
+    return cached;
+  }
   const [f, xs] = unapply(T0);
-  const at = () => xs.reduce((g, y) => B.App(g, datum(e, y)), f);
-  const k = ks[d] ??= model_key(at(), d, "_");
+  const T = xs.reduce((g, y) => B.App(g, datum(e, y)), f);
+  const k = ks[d] ??= model_key(T, d, "_");
   if (e.fin.has(k)) {
     return e.fin.get(k)!;
   }
-  const T = at(), h = open(f)[0], call = h.$ !== "All";
+  const h = B.term_strip(f), call = h.$ !== "All";
   const x = JSON.parse(k) as B.LTerm, c = { r: h.$ === "Ref" ? h.k : "", x, z: size(x) };
   if (call && up.some((u) => u.r === c.r && u.z <= c.z && embeds(u.x, x))) {
     e.fin.set(k, false);
     return false;
   }
-  const G = all_of(e, T), on = call ? [...up, c] : up;
-  if (G !== null) {
+  const G = all_of(e, T);
+  if (G) {
+    const on = call ? [...up, c] : up;
     eta_finite(e, G.A, d, on);
     eta_finite(e, G.B(B.Var(G.k, d)), d + 1, on);
   }
@@ -1030,8 +1027,11 @@ function mentions(t: B.LTerm, p: (i: number) => boolean): boolean {
 
 function no_ctr_left(e: Safe, T: HTerm): boolean {
   const x = wnf(e.book, T);
-  const tld = x.$ === "ADT" ? e.book.tlds[x.k] : undefined;
-  return x.$ === "ADT" && tld?.$ === "ADT" && tld.c.every((c) => x.r.includes(c.k));
+  if (x.$ !== "ADT") {
+    return false;
+  }
+  const tld = e.book.tlds[x.k];
+  return tld?.$ === "ADT" && tld.c.every((c) => x.r.includes(c.k));
 }
 
 // T's kind, Data (2) or Type (1), as the kernel infers it: a datatype's
@@ -1059,7 +1059,7 @@ function kind(e: Safe, s: Scope, T: HTerm): Q | null {
 // ====
 
 // the kernel term of t; live says whether it runs
-function term(e: Safe, s0: Scope, t: HTerm, live: boolean): O {
+function term(e: Safe, s0: Scope, t: HTerm, live: boolean, col?: number): O {
   const [x, T] = open(t);
   const s = s0.sub && x.$ !== "Ctr" && x.$ !== "Lit" ? { ...s0, sub: false } : s0;
   switch (x.$) {
@@ -1076,8 +1076,11 @@ function term(e: Safe, s0: Scope, t: HTerm, live: boolean): O {
       return args(e, s, x.k, tld.T, x.x, live);
     }
     case "Typ": return { $: "Typ", q: term(e, s, x.g, false) };
-    case "All": return { $: "All", q: quant(x.q), l: s.D, A: term(e, s, x.A, false), B: term(e, scope_var(s, x.A), x.B(B.Var(x.k, s.d)), false) };
-    case "Lam": case "Mat": case "Efq": return tree(e, { ...s, cols: [] }, t, []);
+    case "All": {
+      const b = scope_var(s, x.A, undefined, col);
+      return { $: "All", q: quant(x.q), l: s.D, A: term(e, s, x.A, false), B: term(e, b, x.B(B.Var(x.k, s.d)), false, col === undefined ? undefined : col + 1) };
+    }
+    case "Lam": case "Mat": case "Efq": return tree(e, { ...s, cols: [], col: undefined }, t, []);
     case "Let": return let_term(e, s, x, live);
     case "Ctr": return ctr_term(e, s, x, T, live);
     case "Lit": {
@@ -1089,7 +1092,11 @@ function term(e: Safe, s0: Scope, t: HTerm, live: boolean): O {
       }
       return term(e, s, B.term_higher(B.lit_step(x)), live);
     }
-    case "Eql": return { $: "Eql", a: arg_term(e, s, x.a, x.T, false), b: arg_term(e, s, x.b, x.T, false), T: term(e, s, x.T, false) };
+    case "Eql": {
+      const a = arg_term(e, s, x.a, x.T, false), b = arg_term(e, s, x.b, x.T, false);
+      compare(e, a, b);
+      return { $: "Eql", a, b, T: term(e, s, x.T, false) };
+    }
     case "Rfl": return { $: "Rfl" };
     case "Rwt": return rwt_term(e, s, x, live);
     case "Qnt": return { $: "Enu", ks: QS };
@@ -1129,10 +1136,7 @@ function args(e: Safe, s: Scope, k: Name | O, T: HTerm | null, xs: HTerm[], live
   const ps: Arg[] = [];
   let U = T;
   xs.forEach((x, j) => {
-    const F = U === null ? U : wnf(e.book, U);
-    if (F?.$ !== "All") {
-      return oos("an application past its head's known type");
-    }
+    const F = all_of(e, U) ?? oos("an application past its head's known type");
     const v = j < nx ? closed_val(e, s, x) ?? oos("a template argument that depends on a run-time value", Open_Error) : null;
     ps.push([quant(F.q), x, F.A, v]);
     U = F.B(v ?? x);
@@ -1161,10 +1165,20 @@ function args(e: Safe, s: Scope, k: Name | O, T: HTerm | null, xs: HTerm[], live
 // check reads them
 function pass(e: Safe, s: Scope, n: string | null, ps: Arg[], live: boolean, qs: Q[] = []): Array<[Q, O]> {
   const a = { ...s, sub: live && n === s.self };
-  return ps.flatMap(([p, x, A, v], j): Array<[Q, O]> => {
+  const out: Array<[Q, O]> = [];
+  for (const [j, [p, x, A, v]] of ps.entries()) {
+    if (v !== null) {
+      continue;
+    }
     const q = qs[j] ?? p;
-    return v !== null ? [] : [[q, arg_term(e, a, x, A, live && q > 0)]];
-  });
+    const o = arg_term(e, a, x, A, live && q > 0);
+    const f = n && (o.$ === "Lam" || a.sub) ? short(e, o) : null;
+    if (f?.$ === "Var" && f.src !== undefined) {
+      put(e, e.flow[f.src] ??= new Set(), n + " " + out.length);
+    }
+    out.push([q, o]);
+  }
+  return out;
 }
 
 // Group
@@ -1177,15 +1191,13 @@ function pass(e: Safe, s: Scope, n: string | null, ps: Arg[], live: boolean, qs:
 // back passes a field of its selector, k's call to a helper a piece of
 // the lead, and all mentions of a member convert.
 
-// a group: k, its members (k first), and the lead's quantities (k's)
+// k first, with its lead quantities
 type Group = { k: Name; ms: Name[]; qs: Q[] };
 
-// the live cycle from the item at key to the top of the stack, as a group:
-// a group item on it brings its members, and the lead is the member
-// filled last (the law its helpers call back). A cycle that adds no
-// member (one def, or one group, at other specialized arguments) is not
-// one def. Growing a group stales the pass, which may have sent the group
-// out already
+// Group the live cycle from key to the stack top, including existing
+// groups' members. The last filled (the law) leads. One def or group
+// at different specializations cannot merge. Growing a group stales
+// the pass: it may have emitted the old group.
 function regroup(e: Safe, key: string): never {
   const ns = e.stack.slice(e.stack.indexOf(key)).map((x) => x.split("\n")[0]);
   const gs = [...new Set(ns.filter((x) => x[0] === "\t").map((x) => e.groups.get(x.slice(1)) as Group))];
@@ -1242,11 +1254,9 @@ function back(t: unknown, k: Name): B.LTerm[][] {
   return f.$ === "Ref" && f.k === k && xs.length > 0 ? [xs] : Object.entries(t).flatMap(([j, v]) => j === "s" ? [] : back(v, k));
 }
 
-// what an emission has added, which a Regroup below it undoes. Emission
-// only appends to out and todo, and adds keys to names, seen, taken and
-// fail through put, which logs each new one, so their lengths mark it and
-// an undo costs what it removes; other state an emission changes would
-// outlive the undo
+// Regroup undoes only what emission appended to out, todo and the log
+// of keys put added to names, seen, taken, fail, flow and long. Other state
+// must survive undo.
 type Trail = [number, number, number];
 
 function trail(e: Safe): Trail {
@@ -1332,46 +1342,30 @@ function arm(e: Safe, s: Scope, k: Name, cols: Cols, vs: Array<[Q, O]>): O {
   const ps = tld.x === 0 ? null : new Map(B.tele_unbind(e.book, tld.T).doms.slice(0, tld.x).map(([, p], j) => [k + "~" + p, cols[j]]));
   const t0 = B.term_higher(tld.e as B.LTerm);
   let t = ps === null ? B.term_higher(B.term_lower(t0)) : subst(t0, 0, (o) => o.$ === "Ref" ? ps.get(o.k as Name) ?? undefined : undefined);
-  let si: Scope = { ...s, c: [], d: 0, cols: cols.slice(tld.x), sub: false };
+  let si: Scope = { ...s, c: [], d: 0, cols: cols.slice(tld.x), col: 0, sub: false };
   let j = 0;
   for (let [x, T] = open(t); x.$ === "Lam" && T !== null; [x, T] = open(t)) {
-    const F = wnf(e.book, T);
-    const v = si.cols[0] ?? null;
-    if (F.$ !== "All" || v === null && j === vs.length) {
+    const F = all_of(e, T);
+    const v = si.cols[0] ?? undefined;
+    if (!F || !v && j === vs.length) {
       break;
     }
-    si = scope_bind({ ...si, cols: si.cols.slice(1) }, v !== null ? { $: "Efq" } : vs[j++][1], F.A, v ?? undefined);
+    si = scope_bind({ ...si, cols: si.cols.slice(1) }, v ? { $: "Efq" } : vs[j++][1], F.A, v);
     t = x.f(B.Var(x.k, si.d - 1));
   }
   return apps(tree(e, si, t, []), vs.slice(j));
 }
 
-// an argument at its domain A: an untyped λ or match (in a type) takes
-// A as its goal. Any other argument of a function type goes η-long at A
-// if finite (as a tree leaf): it may reach a type, as a side of an
-// equation whose carrier only the call knows. A live self-call's
-// argument stays whole, as the live check reads it, unless its binders
-// differ from A's (compared only at a finite A, whose ∀s end)
+// A call may be the only place an equation's carrier is known. Expand
+// there too, except for a live self-call's argument, which must stay
+// whole: both checkers already require equal ∀ binder quantities.
 function arg_term(e: Safe, s: Scope, x: HTerm, A: HTerm, live: boolean): O {
-  const [y, T] = open(x);
-  const bare = node(y) || y.$ === "Ctr";
-  const all = bare ? null : all_of(e, A);
-  if (all !== null && eta_finite(e, A, s.d) && (!(live && s.sub) || T !== null && !qsig_eq(e, T, A, s.d))) {
-    return term(e, s, eta(x, all), live);
+  const y = B.term_strip(x);
+  if (node(y) || y.$ === "Ctr") {
+    return term(e, s, typed(x, A), live);
   }
-  return term(e, s, T === null && bare ? B.Ann(x, A) : x, live);
-}
-
-// whether two function types bind at the same quantities, all the way
-// down: the kernel's fit compares binders exactly, where bend2 lets a
-// function fit a domain whose binders differ
-function qsig_eq(e: Safe, T: HTerm, A: HTerm, d: number): boolean {
-  const F = wnf(e.book, T), G = wnf(e.book, A);
-  if (F.$ !== "All" || G.$ !== "All") {
-    return F.$ !== "All" && G.$ !== "All";
-  }
-  const x: HTerm = B.Var(G.k, d);
-  return F.q.$ === G.q.$ && qsig_eq(e, F.B(x), G.B(x), d + 1);
+  const all = live && s.sub ? null : all_of(e, A);
+  return term(e, s, all && eta_finite(e, A, s.d) ? eta(x, all) : x, live);
 }
 
 function ctr_term(e: Safe, s: Scope, x: Of<"Ctr">, T: HTerm | null, live: boolean): O {
@@ -1384,15 +1378,12 @@ function ctr_term(e: Safe, s: Scope, x: Of<"Ctr">, T: HTerm | null, live: boolea
     }
     return word_ref(e, x.k, ctr.f, w);
   }
-  const G = T === null || fam.n === 0 ? null : wnf(e.book, T);
+  const G = T && fam.n ? wnf(e.book, T) : null;
   const ps = G?.$ === "ADT" ? G.x : Array.from({ length: fam.n }, (): HTerm => B.Var("_", -1));
   let F = fill(e.book, ctr.T, ps);
   const fs: Array<[Q, O]> = [[1, lab(name_tt(x.k))]];
   for (const [i, a] of x.x.entries()) {
-    const A = wnf(e.book, F);
-    if (A.$ !== "All") {
-      oos("a constructor past its fields");
-    }
+    const A = all_of(e, F) ?? oos("a constructor past its fields");
     const q = quant(A.q);
     fs.push([q, arg_term(e, s, a, A.A, live && q > 0)]);
     F = i + 1 < x.x.length ? A.B(a) : F;
@@ -1453,9 +1444,9 @@ function rwt_term(e: Safe, s: Scope, x: Of<"Rwt">, live: boolean): O {
   if (p.$ !== "Lam") {
     oos("a rewrite motive that is not a λ");
   }
-  const Q = E0 === null ? null : wnf(e.book, E0);
+  const Q = E0 && wnf(e.book, E0);
   const q = Q?.$ === "Eql" ? Q : null;
-  const s2 = scope_var(s, q && q.T);
+  const s2 = scope_var(s, q?.T ?? null, undefined, null);
   const p2 = B.term_strip(p.f(B.Var(p.k, s.d)));
   if (p2.$ !== "Lam") {
     oos("a rewrite motive that is not a λ over its evidence");
@@ -1525,24 +1516,21 @@ function lams(e: Safe, ps: Array<[Q, number, ...unknown[]]>, b: O): O {
 
 // q, or 2 if q = 1 and b uses one of the levels ls twice: its binder copies
 function copies(e: Safe, q: Q, b: O, ls: number[]): Q {
-  const u = q === 1 ? o_uses(e, b) : null;
-  return u !== null && ls.some((l) => (u.get(l) ?? 0) > 1) ? 2 : q;
+  return q === 1 && ls.some((l) => (o_uses(e, b).get(l) ?? 0) > 1) ? 2 : q;
 }
 
 // o, annotated at T unless the kernel infers it; with no T, why says
 // why it cannot go out
 function ann(e: Safe, s: Scope, o: O, T: HTerm | null, why: string): O {
-  return inferable(o) ? o : T !== null ? { $: "Ann", x: o, T: term(e, s, T, false) } : oos(why);
+  return inferable(o) ? o : T ? { $: "Ann", x: o, T: term(e, s, T, false) } : oos(why);
 }
 
 function inferable(o: O): boolean {
   return o.$ === "App" ? inferable(o.f) : ["Var", "Ref", "Ann", "Typ", "Min", "All", "Enu", "Eql"].includes(o.$);
 }
 
-// the live uses of each level o names, in one walk: a level named only
-// where the kernel counts no use (a type, a q=0 argument) counts 0. A
-// term counted on its own keeps its counts, which a walk of a term built
-// around it reads
+// Live uses by level, reusing counts of already walked subterms.
+// Keep 0 for a level named only in a type or a q=0 argument.
 function o_uses(e: Safe, o: O): Map<number, number> {
   const kept = e.uses.get(o);
   if (kept !== undefined) {
@@ -1577,6 +1565,43 @@ function o_uses(e: Safe, o: O): Map<number, number> {
   return out;
 }
 
+// λx.. => f(x..) for a variable f, including a higher-order argument
+// expanded in turn. No named def or partial application contracts.
+function short(e: Safe, o: O): O | null {
+  if (o.$ !== "Lam") {
+    return o;
+  }
+  const hit = e.cuts.get(o);
+  if (hit !== undefined) {
+    return hit;
+  }
+  let r: O | null = null;
+  const f = short(e, o.f);
+  if (f?.$ === "App" && f.q === o.q) {
+    const x = short(e, f.x);
+    if (x?.$ === "Var" && x.l === o.l && (f.f.$ !== "Var" || f.f.l < o.l)) {
+      r = f.f;
+    }
+  }
+  e.cuts.set(o, r);
+  return r;
+}
+
+// If either side needs binders to unfold, keep the opposite parameter
+// long throughout the def, including in calls that supply this proof.
+function compare(e: Safe, a: O, b: O): void {
+  if (a.$ === "Tup" && b.$ === "Tup") {
+    compare(e, a.a, b.a);
+    compare(e, a.b, b.b);
+  } else if (a.$ === "Lam" && b.$ === "Lam") {
+    const f = short(e, a), g = short(e, b);
+    const x = f?.$ !== "Var" ? g : g?.$ !== "Var" ? f : null;
+    if (x?.$ === "Var" && x.src) {
+      put(e, e.long, x.src);
+    }
+  }
+}
+
 // Show
 // ====
 
@@ -1585,10 +1610,10 @@ function book_show(e: Safe): string {
   while ([...e.taken].some((k) => new RegExp("^" + p + "[0-9]+$").test(k))) {
     p += "x";
   }
-  return e.out.map(([k, T, v, m]) => (m ? "opaque " : "") + k + " : " + o_show(T, p) + " =\n  " + o_show(v, p)).join("\n\n") + "\n";
-}
-
-function o_show(o: O, p: string): string {
+  const fields = new Set([""]);
+  for (const k of fields) {
+    e.flow[k]?.forEach((n) => !e.long.has(n) && fields.add(n));
+  }
   const nm = (l: number) => p + String(l);
   const go = (o: O): string => {
     switch (o.$) {
@@ -1599,7 +1624,10 @@ function o_show(o: O, p: string): string {
       case "Typ": return "*(" + go(o.q) + ")";
       case "Min": return "(" + go(o.a) + " <&> " + go(o.b) + ")";
       case "All": case "Sig": return (o.$ === "All" ? "∀" : "Σ") + MARK[o.q] + nm(o.l) + " : " + go(o.A) + " -> " + go(o.B);
-      case "Lam": return "λ" + MARK[o.q] + nm(o.l) + " => " + go(o.f);
+      case "Lam": {
+        const f = short(e, o);
+        return f?.$ === "Var" && f.src !== undefined && fields.has(f.src) ? nm(f.l) : "λ" + MARK[o.q] + nm(o.l) + " => " + go(o.f);
+      }
       case "App": {
         const xs: string[] = [];
         let f: O = o;
@@ -1620,7 +1648,7 @@ function o_show(o: O, p: string): string {
       case "Rwt": return "%" + go(o.e) + " : " + nm(o.l) + ", " + nm(o.l + 1) + " => " + go(o.P) + "; " + go(o.f);
     }
   };
-  return go(o);
+  return e.out.map(([k, T, v, m]) => (m ? "opaque " : "") + k + " : " + go(T) + " =\n  " + go(v)).join("\n\n") + "\n";
 }
 
 // Kernel
