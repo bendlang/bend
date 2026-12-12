@@ -90,7 +90,7 @@ No Vulkan or other extra GPU lanes (#811)
   second memory model we cannot maintain.
 
 No DNS, TLS, crypto or HTTP in Base (#846)
-  TCP.connect takes an IPv4 address; JS's IO loop cannot wait on a lookup.
+  TCP.connect takes an IPv4 address. A JS effect can await a host lookup.
   TLS and crypto need OpenSSL: build them as hub packages over TCP bytes.
 
 No cancellation of blocking effects (#1034)

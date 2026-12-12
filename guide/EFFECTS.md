@@ -16,7 +16,7 @@ def Clock.now() -> IO(U32):
 
 Each file registers the effect under its def with `io_eff(CID(Clock.now),
 ..)`. The `.c` file serves `bend x.bend -o x`; the `.js` file
-serves `bend x.bend -o x.js` and `bend x.bend`. Every effect in Base is
+serves `bend x.bend`, `-o x.js` and `-o x.io.mjs`. Every effect in Base is
 built this way: `bend2/effs/*.c` and `*.js` are the reference.
 
 ## The C side
@@ -112,6 +112,29 @@ the answer the same way: `io_done(v)`, `io_fail(code)`,
 whole number from 0 to 2^53 stops the run; a `Nat` inside an answer goes
 unchecked, so the host keeps it in that range.
 
+An effect can also return a Promise of its answer. Its Bend computation
+waits, but other computations, timers and host callbacks can run. For
+example, this effect waits for a single event in a page:
+
+```js
+io_eff(CID(Page.click), () => new Promise(resolve => {
+  document.addEventListener("click", () => resolve({ $: CID(Unit) }),
+    { once: true });
+}));
+```
+
+A rejection fails the run just like a throw. To turn either outcome into
+a Bend answer, take the last argument `k`, call
+`io_park_promise(promise, k, onValue, onError)` and return `undefined`.
+The loop calls the matching function with the value or error and passes
+its answer to `k`. For example, for a `Result`:
+
+```js
+io_eff(CID(Page.read), k => {
+  io_park_promise(readText(), k, text => io_done(text), () => io_fail(5));
+});
+```
+
 A blocking effect takes one more argument, `k`, and parks with
 `io_park_on(fd, out, k, more)`: it returns `undefined`, and the loop calls
 `more()` when `fd` is ready; `more` answers the value, or `undefined` to
@@ -121,6 +144,24 @@ argument to also wake on time; with no fd
 alone, as `sleep.js` does. An effect that can meet a steady backlog
 parks before its first try, as on the C side. `io_sys()` is `libc` through `bun:ffi`
 (`read`, `recv`, `select`, `errno`); `tcp_accept.js` shows the full shape.
+
+## A page or worker
+
+`bend app.bend -o app.io.mjs` builds a self-contained ES module. Importing
+it does not start the program. Call its default export to start `main`:
+
+```js
+import run from "./app.io.mjs";
+const status = await run(["page"]);
+```
+
+Each call starts a fresh run. Its optional array of strings is exactly
+what `IO.args()` sees (default `[]`). The Promise resolves to the exit
+code, including an explicit `IO.exit`, or rejects on a host exception.
+`IO.print` and `IO.write` log to the console. Use browser APIs in your
+effects: deadlines, channels and promises work without Node or Bun, but
+host files, processes and native descriptor effects are not browser APIs.
+Use plain `-o app.mjs` for the non-IO exports instead.
 
 ## A complete example
 
