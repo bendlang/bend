@@ -130,7 +130,7 @@ const ERRS = ("|*|*|out of memory: run again with a bigger span, as in"
 // Operations
 // ----------
 
-// Array operations have no C text: arr_op lays them out by element.
+// Array operations with no C text need arr_op's element layout.
 
 const CMPS = "is_eq:==:=== is_ne:!=:!== is_lt:< is_le:<= is_gt:> is_ge:>=";
 
@@ -147,13 +147,9 @@ const OPERATIONS: Record<string, Intr> = Object.setPrototypeOf({
   "U32.popcount": { C: "popcount((u32)$0)" },
   "Map.msb.u": { C: "map_msb_u($0, $1)" },
   "Map.bit": { C: ["$0", "map_bit(e, $0, $1)"] },
-  "U32.div": {
-    C:  "((u32)($1) == 0 ? 0 : (u64)U32_QUO((u32)($0), (u32)($1)))",
-    JS: "($1 === 0 ? 0 : ($0 / $1) >>> 0)",
-  },
+  "U32.div": { C: "u32_div($0, $1)", JS: "($1 === 0 ? 0 : ($0 / $1) >>> 0)" },
   "U32.mod": {
-    C:  "((u32)($1) == 0 ? $0 : U32_BIN($0, -,"
-      + " U32_QUO((u32)($0), (u32)($1)) * $1))",
+    C:  "U32_BIN($0, -, u32_div($0, $1) * $1)",
     JS: "($1 === 0 ? $0 : $0 % $1)",
   },
   ...tpl_ops("U32.", "inc:+ shl:<< shr:>>:>>>", "U32_BIN($0, $o, 1)",
@@ -222,16 +218,19 @@ const OPERATIONS: Record<string, Intr> = Object.setPrototypeOf({
     size: "tup_new($0, $0.length)",
   }).map(([k, JS]) => ["Array." + k, { C: null, JS }])),
   "Array.clone": {
-    C:  ["$0", "blk_copy(e, $0)"],
+    C:  ["$0", "blk_copy(e, $0, 0, 0)"],
     JS: "tup_new($0, $0.slice())",
+  },
+  "Array.row_products": {
+    C: ["$0", "$1", "blk_rows(e, $0, $1, $2, $3, $4, $5, $6)"],
   },
   ...Object.fromEntries(Object.entries({
     add: "($o + $2) >>> 0", min: "Math.min($o, $2)", max: "Math.max($o, $2)",
     and: "($o & $2) >>> 0", or: "($o | $2) >>> 0", xor: "($o ^ $2) >>> 0",
     exch: "$2", cmpx: "$o === $2 ? $3 : $o", fadd: "Math.fround($o + $2)",
   }).map(([k, js]) => ["Array.atomic." + k.replace("cmpx", "cas"), {
-    C:  ["$0", "a32_" + k + "(blk_ptr(e.mem, blk_loc(e.mem, $0),"
-      + " blk_at($0, $1, 0)), (u32)$2" + (k === "cmpx" ? ", (u32)$3)" : ")")],
+    C:  ["$0", `a32_${k}(blk_buf($0) + blk_at($0, $1, 0), (u32)$2${
+      k === "cmpx" ? ", (u32)$3" : ""})`],
     JS: `array_swap($0, $1, ${js.replaceAll("$o", AT)})`,
   }])),
 }, null);
@@ -277,7 +276,7 @@ const OWNED = ["IO", ...RUNTIME_ADTS, "Nat", ...Object.keys(OPTIMIZED)];
 // ------
 
 // On Metal, sin, cos and tan are fast:: (same pixels), the rest precise::;
-// atan2_c99 is libm's +-0 or +-pi at the origin, not NaN; U32_QUO halves
+// atan2_c99 is libm's +-0 or +-pi at the origin, not NaN; u32_div halves
 // the dividend, as Metal folds one near 2^32 through an f32.
 
 const SHIMS = "sqrt exp log log2 log10 sin cos tan pow fmod".split(" ")
@@ -1558,14 +1557,6 @@ function val_unbox(sc: Scope, v: Val, lay: Lay): Val {
 // Arr
 // ===
 
-function arr_cells(sc: Scope, l: string, at: string, el: Lay,
-  box: string): Val {
-  return val_new(emit_hold(sc, el.ks.map((k, j) => k === "box"
-    ? box.replaceAll("$", `${l} + ${at} + ${j}`)
-    : `blk_read(e.mem, ${lay_arr(el).arr}, ${l}, ${at} + ${j})`), "c",
-  el.ks), el);
-}
-
 function arr_new(sc: Scope, d: string, v: Val, el: Lay): string {
   const { arr, lgs } = lay_arr(el);
   const ws = val_own(val_to(sc, v, el));
@@ -1579,45 +1570,43 @@ function arr_q(k: Kind): boolean {
   return k === "box" && fact("type", "Array");
 }
 
-function arr_loc(sc: Scope, a: string): string {
-  const p = sc.seg.params.indexOf(a);
-  return sc.seg.ks.reduce((s, k, i) => sc.seg.native
+function arr_loc({ seg }: Scope, a: string): string {
+  const p = seg.params.indexOf(a);
+  return seg.ks.reduce((s, k, i) => seg.native
     && arr_q(k) && (p < 0 || p === i)
     ? `${a} == h${i} ? q${i} : ${s}` : s, `blk_loc(e.mem, ${a})`);
 }
 
-function arr_op(sc: Scope, k: string, el: Lay, args: Val[]): Val {
-  const { arr, lgs } = lay_arr(el);
+function arr_op(sc: Scope, k: string, el: Lay, [x, i, v]: Val[]): Val {
   if (k === "Array.new") {
-    return val_new([arr_new(sc, args[0].ws[0], args[1], el)], BOX);
+    return val_new([arr_new(sc, x.ws[0], i, el)], BOX);
   }
-  const a = emit_alias(sc, val_own(args[0])[0], "a");
+  const { arr, lgs } = lay_arr(el);
+  const a = emit_alias(sc, val_own(x)[0], "a");
   if (k === "Array.size") {
-    return val_new([a, `(1ull << (blk_cls(${a}) - ${lgs}))`],
-      lay_pack([["Tuple", [BOX, W32]]]));
+    return val_new([a, `(1ull << (blk_cls(${a}) - ${lgs}))`], fun_of(k).ret);
   }
-  const raw = k === "Array.get_unchecked";
-  const get = raw || k === "Array.get";
-  const [l, at] = emit_hold(sc, [arr_loc(sc, a), raw
-    ? `((u32)${args[1].ws[0]} << ${lgs})`
-    : `blk_at(${a}, ${args[1].ws[0]}, ${lgs})`], "at");
-  const old = arr_cells(sc, l, at, el, get ? "blk_keep(e, $)" : "e.mem[$]");
-  if (!get) {
-    val_own(val_to(sc, args[2], el)).forEach((w, j) => file_push(sc,
-      `blk_write(e.mem, ${arr}, ${l}, ${at} + ${j}, ${w});`));
-    if (k !== "Array.swap") {
-      val_sink(sc, old);
+  const [l, at] = emit_hold(sc, [arr_loc(sc, a), !i ? "0"
+    : k === "Array.get_unchecked" ? `((u32)${i.ws[0]} << ${lgs})`
+    : `blk_at(${a}, ${i.ws[0]}, ${lgs})`], "at");
+  const cells = el.ks.map((_, j) => arr ? `e.mem[${l} + ${at} + ${j}]`
+    : `blk_ptr(e.mem, ${l})[${at} + ${j}]`);
+  const old = emit_hold(sc, cells.map((w, j) => v || el.ks[j] !== "box" ? w
+    : (i ? "" : `!blk_shr(${a}) ? ${w} : `) + `blk_keep(e, &${w}, 1)`),
+  "c", el.ks);
+  if (!i) {
+    file_push(sc, `blk_free(e, ${a});`);
+    return val_new(old, el);
+  }
+  if (v) {
+    val_own(val_to(sc, v, el)).forEach((w, j) =>
+      file_push(sc, `${cells[j]} = ${w};`));
+    if (k === "Array.set") {
+      val_sink(sc, val_new(old, el));
       return val_new([a], BOX);
     }
   }
-  return val_new([a, ...old.ws], lay_pack([["Tuple", [BOX, el]]]));
-}
-
-function arr_leaf(sc: Scope, s: string, el: Lay): Val {
-  const got = arr_cells(sc, arr_loc(sc, s), "0", el,
-    `blk_shr(${s}) ? blk_keep(e, $) : e.mem[$]`);
-  file_push(sc, `blk_free(e, ${s});`);
-  return got;
+  return val_new([a, ...old], lay_pack([["Tuple", [BOX, el]]]));
 }
 
 // Bind
@@ -2592,9 +2581,10 @@ function emit_match(sc: Scope, x: Of<"Mat"> | Of<"Efq">,
         const leaf = k === "ALeaf";
         return [`blk_cls(${sw}) ${leaf ? "==" : "!="} ${lay_arr(el).lgs}`, h,
           () => {
+            if (leaf) return [arr_op(sc, k, el, [u])];
             val_own(u);
-            return leaf ? [arr_leaf(sc, sw, el)] : emit_hold(sc,
-              [0, 1].map((hi) => `blk_half(e, ${sw}, ${hi})`), "h")
+            return emit_hold(sc,
+              [0, 1].map((hi) => `blk_copy(e, ${sw}, 1, ${hi})`), "h")
               .map((w) => val_new([w], BOX));
           }];
       }
@@ -3634,11 +3624,17 @@ INLINE f32 atan2_c99(f32 y, f32 x) {
     ? copysign(signbit(x) ? M_PI_F : 0.0f, y) : atan2(y, x);
 }
 ${SHIMS}
-#define U32_QUO(a, b) \
-  ((a) / 2 / (b) * 2 + ((a) - (a) / 2 / (b) * 2 * (b) >= (b)))
-#else
-#define U32_QUO(a, b) ((a) / (b))
 #endif
+
+INLINE u64 u32_div(u32 a, u32 b) {
+  if (!b) return 0;
+#ifdef __METAL_VERSION__
+  u32 q = a / 2 / b * 2;
+  return q + (a - q * b >= b);
+#else
+  return a / b;
+#endif
+}
 
 #define U32_BIN(a, o, b) ((u64)((u32)(a) o (u32)(b)))
 
@@ -4053,7 +4049,7 @@ INLINE Term term_word(Env e, Term w) {
 // ===
 
 // A block owns one allocation in its class (an ARR 2^c Terms, a BUF 2^c
-// u32). Matching ANode is blk_half twice (the high call frees the source).
+// u32). Matching ANode copies two halves (the high call frees the source).
 
 #define BLK_ALLOC(n, w) \
   u64 n = heap_alloc(e, w); \
@@ -4061,105 +4057,101 @@ INLINE Term term_word(Env e, Term w) {
     return term_blk(0, 0, n); \
   }
 
-INLINE DEV u32a* blk_ptr(DEV u64* H, u64 loc, u32 i) {
-  return (DEV u32a*)(H + loc) + i;
+#define blk_ptr(H, l) ((DEV u32a*)((H) + (l)))
+#define blk_buf(a) blk_ptr(e.mem, blk_loc(e.mem, a))
+
+INLINE u32 blk_at(Term a, u32 i, u32 lgs) {
+  return (i << lgs) & ((1u << blk_cls(a)) - 1);
 }
 
-INLINE Term blk_read(DEV u64* H, bool arr, u64 loc, u32 i) {
-  if (arr) {
-    return H[loc + i];
-  }
-  return (u64)*blk_ptr(H, loc, i);
-}
-
-INLINE void blk_write(DEV u64* H, bool arr, u64 loc, u32 i, Term v) {
-  if (arr) {
-    H[loc + i] = v;
-  } else {
-    *blk_ptr(H, loc, i) = (u32)v;
-  }
-}
-
-INLINE u32 blk_at(Term a, u64 i, u32 lgs) {
-  return ((u32)i & (u32)((1ull << (blk_cls(a) - lgs)) - 1)) << lgs;
-}
-
-INLINE Term blk_keep(Env e, u64 at) {
-  Term w = e.mem[at];
-  Term v = term_keep(e, w, 1);
-  if (v != w) {
-    e.mem[at] = v;
-  }
+// Retain a run of k equal cells, wrapping the original on its first share.
+INLINE Term blk_keep(Env e, DEV Term* p, u32 k) {
+  Term w = *p, v = term_keep(e, w, k);
+  if (v != w) *p = v;
   return v;
 }
 
-INLINE void blk_fill(Env e, u64 dst, u64 src, u64 n, bool keep) {
-  COPY(e.mem + dst, e.mem + src, n);
-  for (u64 j = 0, k; keep && j != n; j += k) {
-    Term w = e.mem[dst + j];
-    for (k = 1; j + k != n && e.mem[dst + j + k] == w; k += 1) {}
-    if ((e.mem[dst + j] = term_keep(e, w, k)) != w) {
-      e.mem[src + j] = e.mem[dst + j];
-    }
+INLINE void blk_free(Env e, Term a) {
+  blk_shr(a) ? term_drop(e, a) : heap_free(e, blk_span(a), term_loc(a));
+}
+
+INLINE void blk_fill(Env e, u64 dst, Term a, u32 c, u32 to, u32 from, bool clone) {
+  DEV u64* H = e.mem;
+  u64 src = blk_loc(H, a), n = 1ull << c;
+  if (term_tag(a) == TAG_BUF) {
+    COPY(blk_ptr(H, dst) + to * n, blk_ptr(H, src) + from * n, n);
+    return;
+  }
+  dst += to * n;
+  src += from * n;
+  COPY(H + dst, H + src, n);
+  for (u64 j = 0, k; (clone || blk_shr(a)) && j < n; j += k) {
+    for (k = 1; j + k < n && H[dst + j + k] == H[dst + j]; k++) {}
+    H[dst + j] = blk_keep(e, H + src + j, k);
   }
 }
 
-INLINE void blk_free(Env e, Term t) {
-  blk_shr(t) ? term_drop(e, t) : heap_free(e, blk_span(t), term_loc(t));
-}
-
-OUTLINE Term blk_copy(Env e, Term a) {
+INLINE Term blk_copy(Env e, Term a, u32 split, u32 hi) {
   bool arr = term_tag(a) == TAG_ARR;
-  u32 cls = blk_span(a);
-  BLK_ALLOC(dst, cls)
-  blk_fill(e, dst, blk_loc(e.mem, a), 1ull << cls, arr);
-  return term_blk(arr, blk_cls(a), dst);
+  u32 c = blk_cls(a) - split;
+  if (c >= NCLS_ALL) {
+    err_post(e.mem, ERR_TAGS);
+    return a;
+  }
+  BLK_ALLOC(n, blk_wcls(arr, c))
+  blk_fill(e, n, a, c, 0, hi, !split);
+  if (hi) blk_free(e, a);
+  return term_blk(arr, c, n);
 }
 
 INLINE Term blk_node(Env e, Term l, Term r) {
-  DEV u64* H = e.mem;
   bool arr = term_tag(l) == TAG_ARR;
   u32 c = blk_cls(l);
   if (c != blk_cls(r) || c + 1 >= NCLS_ALL) {
-    err_post(H, ERR_TAGS);
+    err_post(e.mem, ERR_TAGS);
     return l;
   }
-  u64 pl = blk_loc(H, l);
-  u64 pr = blk_loc(H, r);
   BLK_ALLOC(n, arr ? c + 1 : c)
-  if (!arr && c == 0) {
-    H[n] = (u64)*blk_ptr(H, pl, 0) | ((u64)*blk_ptr(H, pr, 0) << 32);
-  } else {
-    u64 cw = 1ull << blk_span(l);
-    blk_fill(e, n, pl, cw, arr && blk_shr(l));
-    blk_fill(e, n + cw, pr, cw, arr && blk_shr(r));
-  }
+  blk_fill(e, n, l, c, 0, 0, false);
+  blk_fill(e, n, r, c, 1, 0, false);
   blk_free(e, l);
   blk_free(e, r);
   return term_blk(arr, c + 1, n);
 }
 
-INLINE Term blk_half(Env e, Term a, u32 hi) {
-  DEV u64* H = e.mem;
-  bool arr = term_tag(a) == TAG_ARR;
-  u32 c = blk_cls(a);
-  if (c == 0) {
-    err_post(H, ERR_TAGS);
-    return a;
+// One ordered sum per lane; fork aliases stay serial.
+INLINE Term blk_rows(Env e, Term a, Term b, u32 from, u32 k, u32 m, u32 ld, Term c) {
+#if DEVICE
+  typedef f32 Rows[1];
+#else
+  typedef f32 Rows __attribute__((ext_vector_type(8)));
+#endif
+  DEV u32a *x = blk_buf(a), *y = blk_buf(b), *z = blk_buf(c);
+  u32 step = 0;
+  bool full = !DEVICE && x != z && y != z
+    && (u64)(m - 1) * ld + k <= (1u << blk_cls(b));
+  for (u32 j = 0; j < m && !err_spun(e, &step);) {
+    u32 n = full && m - j >= 8 ? 8 : 1;
+    Rows t = {0};
+    for (u32 i = 0; i < k; i++) {
+      if (err_spun(e, &step)) return c;
+      f32 v = f32_unbox(x[blk_at(a, from + i, 0)]);
+#if !DEVICE
+      if (n == 8) {
+        Rows w;
+        for (u32 l = 0; l < 8; l++) w[l] = f32_unbox(y[(j + l) * ld + i]);
+        t += v * w;
+        continue;
+      }
+#endif
+      t[0] += v * f32_unbox(y[blk_at(b, j * ld + i, 0)]);
+    }
+    for (u32 l = 0; l < n; l++, j++) {
+      u32 at = blk_at(c, j, 0);
+      z[at] = f32_rewrap(f32_unbox(z[at]) + t[l]);
+    }
   }
-  c -= 1;
-  u32 cw = blk_wcls(arr, c);
-  u64 src = blk_loc(H, a);
-  BLK_ALLOC(n, cw)
-  if (!arr && c == 0) {
-    H[n] = (u64)*blk_ptr(H, src, hi);
-  } else {
-    blk_fill(e, n, src + ((u64)hi << cw), 1ull << cw, arr && blk_shr(a));
-  }
-  if (hi) {
-    blk_free(e, a);
-  }
-  return term_blk(arr, c, n);
+  return c;
 }
 
 INLINE Term blk_new(Env e, bool arr, u64 d, u32 lgs, u32 n, THR Term* v) {
@@ -4179,7 +4171,9 @@ INLINE Term blk_new(Env e, bool arr, u64 d, u32 lgs, u32 n, THR Term* v) {
   }
   for (u32 i = 0; i != 1u << c; i += 1u << lgs) {
     for (u32 j = 0; j != 1u << lgs; j += 1) {
-      blk_write(H, arr, l, i + j, j < n ? v[j] : 0);
+      Term w = j < n ? v[j] : 0;
+      if (arr) H[l + i + j] = w;
+      else blk_ptr(H, l)[i + j] = (u32)w;
     }
   }
   return term_blk(arr, c, l);
