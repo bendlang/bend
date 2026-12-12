@@ -1,6 +1,7 @@
 # Array.get hands back the array it was given, for every Data element type,
-# tree and index (#1934). An array is affine in a proof too, so both walks of
-# Array.get, the size and the descent, are proved in one induction over it.
+# index and tree the type allows (#1934). An array is affine in a proof too, so
+# one induction proves both walks of Array.get, the size and the descent. Then a
+# loop uses the law to keep proving its index in bounds from read to read.
 import Base
 
 # r hands back a, beside some y.
@@ -13,29 +14,16 @@ def Size(-T: Data, -a: Array<T>) -> Type:
 
 # Every descent of Array.get into a hands back a.
 def Walk(-T: Data, -a: Array<T>) -> Type:
-  @+n: U32 -> @+i: U32 -> @z: Bool -> Back(T, T, a, Array.get.go(T, a, n, i, z))
+  @n: U32 -> @i: U32 -> @z: Bool -> Back(T, T, a, Array.get.go(T, a, n, i, z))
 
-# If a half comes back, so does the node rebuilt around it.
-def size_node(-T: Data, -xs: Array<T>, -ys: Array<T>, s: Size(T, xs)) ->
-  Size(T, ANode{xs, ys}):
-  (+n, e) = s
-  (U32.shl(n), (
-    %e : {(ANode{xs, ys}, U32.shl(n)) == Array.size.node(T, ys, _) : Array<T> & U32}
-    {==}))
-
-def lo_node(-T: Data, -xs: Array<T>, -ys: Array<T>, -r: Array<T> & T, p: Back(T, T, xs, r)) ->
-  Back(T, T, ANode{xs, ys}, Array.swap.lo(T, ys, r)):
-  (+y, e) = p
-  (y, (
-    %e : {(ANode{xs, ys}, y) == Array.swap.lo(T, ys, _) : Array<T> & T}
-    {==}))
-
-def hi_node(-T: Data, -xs: Array<T>, -ys: Array<T>, -r: Array<T> & T, p: Back(T, T, ys, r)) ->
-  Back(T, T, ANode{xs, ys}, Array.swap.hi(T, xs, r)):
-  (+y, e) = p
-  (y, (
-    %e : {(ANode{xs, ys}, y) == Array.swap.hi(T, xs, _) : Array<T> & T}
-    {==}))
+# To prove P(r) when r hands back a, prove P((a, y)) for every y.
+def open(
+  -T: Data, -U: Data, -a: Array<T>, -r: Array<T> & U, -P: Array<T> & U -> Type,
+  p: Back(T, U, a, r), h: @y: U -> P((a, y))
+) -> P(r):
+  (y, e) = p
+  %e : P(_)
+  h(y)
 
 def walk_node(
   -T: Data, -xs: Array<T>, -ys: Array<T>, fx: Walk(T, xs), fy: Walk(T, ys),
@@ -45,12 +33,14 @@ def walk_node(
     case True{}:
       +h = U32.shr(n)
       +b = U32.is_lt(i, U32.shr(h))
-      lo_node(T, xs, ys, Array.get.go(T, xs, h, i, b), fx(h, i, b))
+      open(T, T, xs, Array.get.go(T, xs, h, i, b),
+        r => Back(T, T, ANode{xs, ys}, Array.swap.lo(T, ys, r)), fx(h, i, b), y => (y, {==}))
     case False{}:
       +h = U32.shr(n)
       +j = U32.sub(i, h)
       +b = U32.is_lt(j, U32.shr(h))
-      hi_node(T, xs, ys, Array.get.go(T, ys, h, j, b), fy(h, j, b))
+      open(T, T, ys, Array.get.go(T, ys, h, j, b),
+        r => Back(T, T, ANode{xs, ys}, Array.swap.hi(T, xs, r)), fy(h, j, b), y => (y, {==}))
 
 def node(
   -T: Data, -xs: Array<T>, -ys: Array<T>,
@@ -58,30 +48,27 @@ def node(
 ) -> Size(T, ANode{xs, ys}) & Walk(T, ANode{xs, ys}):
   (sx, fx) = px
   (sy, fy) = py
-  (size_node(T, xs, ys, sx), +n => +i => z => walk_node(T, xs, ys, fx, fy, n, i, z))
+  (open(T, U32, xs, Array.size(T, xs),
+    r => Back(T, U32, ANode{xs, ys}, Array.size.node(T, ys, r)), sx, n => (U32.shl(n), {==})),
+    n => i => z => walk_node(T, xs, ys, fx, fy, n, i, z))
 
 # One induction for both facts, since it uses up a.
 def both(-T: Data, a: Array<T>) -> Size(T, a) & Walk(T, a):
   match a:
     case ALeaf{+x}:
-      ((1, {==}), +n => +i => z => (x, {==}))
+      ((1, {==}), n => i => z => (x, {==}))
     case ANode{xs, ys}:
       node(T, xs, ys, both(T, xs), both(T, ys))
 
-# From the two facts to Array.get itself.
-def fst_back(-T: Data, -a: Array<T>, -r: Array<T> & T, p: Back(T, T, a, r)) ->
-  {Pair.fst(Array<T>, T, r) == a : Array<T>}:
-  (y, e) = p
-  %e : {Pair.fst(Array<T>, T, _) == a : Array<T>}
-  {==}
-
+# Array.get is the size walk, then one descent.
 def get_back(-T: Data, -a: Array<T>, +i: U32, p: Size(T, a) & Walk(T, a)) ->
   {Pair.fst(Array<T>, T, Array.get(T, a, i)) == a : Array<T>}:
   ((+n, e), f) = p
   +j = U32.and(i, U32.sub(n, 1))
   +z = U32.is_lt(j, U32.shr(n))
   %e : {Pair.fst(Array<T>, T, Array.get.at(T, i, _)) == a : Array<T>}
-  fst_back(T, a, Array.get.go(T, a, n, j, z), f(n, j, z))
+  open(T, T, a, Array.get.go(T, a, n, j, z),
+    r => {Pair.fst(Array<T>, T, r) == a : Array<T>}, f(n, j, z), y => {==})
 
 law get_returns_array:
   for -T: Data
@@ -92,11 +79,43 @@ law get_returns_array:
 def get_returns_array(T, a, i):
   get_back(T, a, i, both(T, a))
 
-# Reading slot 2 of a 4-slot array hands back that array.
-law main:
-  {Pair.fst(Array<U32>, U32, Array.get(U32, [7 : U32*4n], 2)) == [7 : U32*4n] : Array<U32>}
+def cap(a: Array<U32>) -> U32:
+  Pair.snd(Array<U32>, U32, Array.size(U32, a))
 
-def main():
-  get_returns_array(U32, [7 : U32*4n], 2)
+# Array.get, masking as ever, for a caller that proves its index in bounds.
+def get_in(a: Array<U32>, +i: U32, -h: {U32.is_lt(i, cap(a)) == True{} : Bool}) ->
+  Array<U32> & U32:
+  Array.get(U32, a, i)
 
-#|{==}
+# A read keeps the capacity, since it hands back a.
+def cap_get(a: Array<U32>, +i: U32, -n: U32, c: {n == cap(a) : U32}) ->
+  {n == cap(Pair.fst(Array<U32>, U32, Array.get(U32, a, i))) : U32}:
+  %Equal.sym(Array<U32>, Pair.fst(Array<U32>, U32, Array.get(U32, a, i)), a,
+    get_returns_array(U32, a, i)) : {n == cap(_) : U32}
+  c
+
+# The test i < n is a bound on i in a.
+def bound(-a: Array<U32>, -i: U32, -n: U32, c: {n == cap(a) : U32},
+  h: {U32.is_lt(i, n) == True{} : Bool}) -> {U32.is_lt(i, cap(a)) == True{} : Bool}:
+  %c : {U32.is_lt(i, _) == True{} : Bool}
+  h
+
+# Adds slots i, i + 1, .. below n, at most k of them, to acc and the last read
+# r. n is the capacity of r's array (c), and b is the test i < n (h).
+def sum(
+  k: Nat, +i: U32, +n: U32, acc: U32, b: Bool, r: Array<U32> & U32,
+  -c: {n == cap(Pair.fst(Array<U32>, U32, r)) : U32}, -h: {U32.is_lt(i, n) == b : Bool}
+) -> U32:
+  match k b r:
+    case 1n+p True{} Tuple{a, x}:
+      +j = U32.inc(i)
+      sum(p, j, n, U32.add(acc, x), U32.is_lt(j, n), get_in(a, i, bound(a, i, n, c, h)),
+        cap_get(a, i, n, c), {==})
+    case _ _ Tuple{a, x}:
+      U32.add(acc, x)
+
+def main() -> U32:
+  sum(9n, 0, 4, 0, True{},
+    (ANode{ANode{ALeaf{1}, ALeaf{20}}, ANode{ALeaf{300}, ALeaf{4000}}}, 0), {==}, {==})
+
+#|4321
