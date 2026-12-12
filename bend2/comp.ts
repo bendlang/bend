@@ -6446,6 +6446,7 @@ function io_run(m) {
     io_sync();
     io.done = true;
     io_active = parent;
+    io.flush?.();
   }
 }
 `.slice(1);

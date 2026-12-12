@@ -143,13 +143,34 @@ static void file_read_call(IoWork* w) {
   file_read_fill(w, 0);
 }
 
-static Term file_read_start(Term file, u64 max, IoWork* w,
+#ifdef CID(File.buffered)
+static bool file_pending(u64 hand);
+static Term file_work(IoWork* w, IoCall call, IoPack pack);
+#endif
+
+#if defined(CID(File.stdout)) || defined(CID(File.stderr))
+static FILE* file_stream(u64 hand);
+#endif
+
+static Term file_read_start(Env e, Term file, u64 max, IoWork* w,
   IoCall call, IoPack pack) {
   w->hand = (intptr_t)io_hand_v(file);
+#if defined(CID(File.stdout)) || defined(CID(File.stderr))
+  if (file_stream(w->hand) != NULL) {
+    io_sync();
+    w->data = NULL;
+    w->code = EBADF;
+    return pack(e, w);
+  }
+#endif
   w->word = max < INT32_MAX ? max : INT32_MAX;
   w->data = io_mem(malloc(w->word + 1));
+#ifdef CID(File.buffered)
+  return file_work(w, call, pack);
+#else
   io_sync();
   return io_work(w, call, pack);
+#endif
 }
 
 #if defined(CID(File.read)) || defined(CID(File.read_line))
@@ -165,7 +186,7 @@ static Term file_read_pack(Env e, IoWork* w) {
 #ifdef CID(File.read)
 
 Term file_read_run(Env e, Term* f, IoWork* w) {
-  return file_read_start(f[0], f[1], w, file_read_call, file_read_pack);
+  return file_read_start(e, f[0], f[1], w, file_read_call, file_read_pack);
 }
 
 static void __attribute__((constructor)) file_read_use(void) {
@@ -213,17 +234,22 @@ static void file_read_line_call(IoWork* w) {
 // flushes stdout, and skips the helper thread's round trip.
 Term file_read_line_run(Env e, Term* f, IoWork* w) {
   u64       hand = io_hand_v(f[0]);
-  FileLine* b    = file_line_of((int)hand, false);
   u64       max  = f[1] < INT32_MAX ? f[1] : INT32_MAX;
   int       end  = 0;
-  u64       len  = b != NULL ? file_line_cut(b, max, 1, &end) : 0;
+  // A pending write can invalidate the read-ahead, or fail to drain.
+  bool use = hand <= INT32_MAX;
+#ifdef CID(File.buffered)
+  use = use && !file_pending(hand);
+#endif
+  FileLine* b   = use ? file_line_of((int)hand, false) : NULL;
+  u64       len = b != NULL ? file_line_cut(b, max, 1, &end) : 0;
   if (b != NULL && b->head < b->tail && (end || len == max)) {
     w->code = 0;
     Term r = io_res(e, w, io_str(e, b->data + b->head, len));
     b->head += len;
     return io_tup(e, io_hand(hand), r);
   }
-  return file_read_start(f[0], f[1], w, file_read_line_call, file_read_pack);
+  return file_read_start(e, f[0], max, w, file_read_line_call, file_read_pack);
 }
 
 static void __attribute__((constructor)) file_read_line_use(void) {
@@ -245,7 +271,7 @@ static Term file_read_bytes_pack(Env e, IoWork* w) {
 #ifdef CID(File.read_bytes)
 
 Term file_read_bytes_run(Env e, Term* f, IoWork* w) {
-  return file_read_start(f[0], f[1], w, file_read_call, file_read_bytes_pack);
+  return file_read_start(e, f[0], f[1], w, file_read_call, file_read_bytes_pack);
 }
 
 static void __attribute__((constructor)) file_read_bytes_use(void) {
@@ -264,7 +290,7 @@ static void file_read_at_call(IoWork* w) {
 
 Term file_read_at_run(Env e, Term* f, IoWork* w) {
   w->made = (intptr_t)f[1];
-  return file_read_start(f[0], f[2], w, file_read_at_call, file_read_bytes_pack);
+  return file_read_start(e, f[0], f[2], w, file_read_at_call, file_read_bytes_pack);
 }
 
 static void __attribute__((constructor)) file_read_at_use(void) {

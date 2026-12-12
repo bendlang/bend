@@ -19,10 +19,18 @@ static Term file_size_pack(Env e, IoWork* w) {
   return io_tup(e, io_hand(w->hand), io_res(e, w, w->word));
 }
 
+#ifdef CID(File.buffered)
+static Term file_work(IoWork* w, IoCall call, IoPack pack);
+#endif
+
 Term file_size_run(Env e, Term* f, IoWork* w) {
   w->hand = (intptr_t)io_hand_v(f[0]);
+#ifdef CID(File.buffered)
+  return file_work(w, file_size_call, file_size_pack);
+#else
   io_sync();
   return io_work(w, file_size_call, file_size_pack);
+#endif
 }
 
 static void __attribute__((constructor)) file_size_use(void) {

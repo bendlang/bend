@@ -38,7 +38,16 @@ static void file_open_call(IoWork* w) {
   w->made = (intptr_t)io_sys_end(w, fd);
 }
 
+#ifdef CID(File.buffered)
+static void file_buffer_drop(int fd);
+#endif
+
 static Term file_open_pack(Env e, IoWork* w) {
+#ifdef CID(File.buffered)
+  if (!w->code) {
+    file_buffer_drop((int)w->made);
+  }
+#endif
   free(w->data);
   return io_res(e, w, io_hand(w->made));
 }

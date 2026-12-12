@@ -26,6 +26,10 @@ function file_read_room(fs, file, len, line, offset) {
 }
 
 function file_read_with(file, max, offset, pack, line = false) {
+  // File.stdout and File.stderr are output handles, even if redirected.
+  if (file >= 2 ** 32) return io_tup(file, io_fail(9));
+  const error = io_active.files?.get(file)?.flush();
+  if (error) return io_tup(file, io_fail(error.code));
   const fs = require("fs");
   const len = Math.min(max, 2147483647);
   let b = new Uint8Array(file_read_room(fs, file, len, line, offset));

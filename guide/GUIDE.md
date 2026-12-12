@@ -368,13 +368,14 @@ def main() -> IO(Unit):
     IO.print(text)
 ```
 
-Every bind is annotated, and `x : T = v` binds a pure value in the middle of a
-block. A fallible effect answers `Result<&1, &1, U32 & String, A>`: `IO.try`
-unwraps it or exits with the error, and `IO.die` exits with your own. `IO.args`
-answers the command line, less the runtime's options (`+RTS` to `-RTS`): its
-head is the program as invoked, like C's `argv[0]`. A handle (`File`,
-`Socket`, `Window`) is an affine, opaque value, so every effect on one hands it
-back beside its result, and no program can forge or reuse one.
+Annotate every bind. `x : T = v` binds a pure value. `IO.try` unwraps a
+`Result<&1, &1, U32 & String, A>` or exits with its error; `IO.die` exits
+with yours. `IO.args` gives the command line starting with `argv[0]`, minus
+`+RTS` through `-RTS`. Handles (`File`, `Socket`, `Window`) are opaque and
+affine: use the one returned beside each result.
+
+`File.buffered(file)` batches small writes. Call [File.flush](EFFECTS.md)
+before another handle or process reads them.
 
 `TCP.listen(host, port)` and `UDP.bind(host, port)` bind the IPv4 literal
 `host`: `"127.0.0.1"` serves this machine only, `"0.0.0.0"` every interface.
@@ -394,12 +395,11 @@ blocks while the child runs. On Linux, native builds need glibc 2.34 or newer
 to close inherited descriptors. It does not sandbox the child: callers must
 whether a command is trusted before executing it.
 
-A Bend program is a set of computations interleaved by one event loop, as in
-Node.js: one at a time, each runs its pure code, on every core through its
-[parallel calls](#parallelism), up to its next effect, and one that waits on a
-socket, a sleep or a channel steps aside for the others. `IO.fork` starts a
-computation and returns the channel its result will arrive on; `IO.join` waits
-for it. Underneath are `IO.spawn`, `Chan.new`, `Chan.send`, `Chan.recv` and
+One event loop interleaves computations. Each runs pure code up to its
+next effect, using all cores through [parallel calls](#parallelism).
+Waiting on a socket, sleep or channel lets others run. `IO.fork` starts a
+computation and returns its result channel; `IO.join` waits for it.
+Underneath are `IO.spawn`, `Chan.new`, `Chan.send`, `Chan.recv` and
 `Chan.close`. `IO.within(A, ms, act)` races `act` against a deadline and answers
 `None{}` if the deadline wins. The action keeps running. The program ends when
 every computation is done, or reports a deadlock when the remaining ones all
