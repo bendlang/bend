@@ -29,20 +29,14 @@
 // (bend2 compares it equal) goes out as that constructor: the kernel
 // reads it as the column (K3-R).
 //
-// A kind goes out as the kernel's *(q), and a meet as (a <&> b), so a
-// Quant is a kernel value like any other, and a kind converts in the
-// kernel where it does in bend2: Kind(&0) is *(.Q0), and fits *(.Q1)
-// (Type) only as bend2's LE does. An item (a book name) goes out
-// once per tuple of closed arguments at its template (~) parameters, with
-// those parameters gone. A def with a finite one also goes out as a
-// λ-match on its values that names an instance in each arm, so the
-// kernel checks that every value has one. Every def goes out after the
-// defs its live code names; a name in a type may come later. A def with
-// no body (a law, a native, a foreign fill) goes out opaque at a model:
-// the kernel checks the model, then never unfolds the def. What the
-// kernel cannot express is out of scope: it goes, with every def that
-// names it, and --verdict fails, as it does for a def that reaches no
-// kernel def.
+// Kinds go out as *(q), meets as (a <&> b); the kernel, like bend2,
+// admits Kind(&0) at Type by LE. A template goes out at each tuple of
+// closed ~ arguments, with the prefix gone. A cover splits finite
+// parameters and proves impossible columns empty (see root_emit).
+// Live references point backward. A law, native or foreign fill goes
+// out opaque: the kernel checks its model, then never unfolds it.
+// --verdict fails for a def with no kernel def or out of scope; being
+// out of scope propagates to all callers, even through types.
 
 import * as child from "node:child_process";
 import * as crypto from "node:crypto";
@@ -85,6 +79,10 @@ type O =
 const vr = (l: number): O => ({ $: "Var", l });
 const ref = (k: string): O => ({ $: "Ref", k });
 const lab = (k: string): O => ({ $: "Lab", k });
+const lam = (q: Q, l: number, f: O): O => ({ $: "Lam", q, l, f });
+const prj = (h: O): O => ({ $: "Prj", h });
+const app = (f: O, x: O, q: Q = 1): O => ({ $: "App", q, f, x });
+const ascribe = (x: O, T: O): O => ({ $: "Ann", x, T });
 
 // a bend2 variable's kernel term and type. An inlined let uses v instead
 // of o, built at each use's depth and mode.
@@ -93,15 +91,13 @@ type Bind = { o: O; T: HTerm | null; v?: HTerm };
 // an item's template arguments, null at ordinary parameters
 type Cols = Array<HTerm | null>;
 
-// an argument: its binder's quantity, the argument, the binder's type,
-// and its value when the binder is specialized
+// quantity, argument, domain and specialized value (if any)
 type Arg = [Q, HTerm, HTerm, HTerm | null];
 
 // a kernel binder: its quantity, level and type
 type Binder = [Q, number, O];
 
-// a Σ chain being split: fields left, and the variables its match
-// convoys, which the arm binds again after the chain
+// fields left in a Σ chain and variables to rebind after it
 type Chain = { n: number; cv: number[] };
 
 type Scope = {
@@ -109,12 +105,12 @@ type Scope = {
   d: number;     // bend2's depth
   D: number;     // the kernel's depth
   self: string;  // the def's kernel name
-  empty: O[];    // the refutations at hand (a live variable of an empty type)
-  sub: boolean;  // a self-call's argument: a word literal stays a constructor, which the kernel compares to a pattern
+  empty: O[];    // refutations from live variables of empty types
+  sub: boolean;  // keep word constructors in self-calls for pattern comparison
   kq: Q[];       // each kernel binder's tentative quantity
   tags: number[]; // the default tags (a tag's fields follow it)
-  dry: boolean;  // the tree is built only to count its uses
-  again: boolean; // the tree is built again for a convoy
+  dry: boolean;  // count uses only
+  again: boolean; // rebuilding for a convoy
 };
 
 // kernel name, type, body, opacity and (for a template) specialization
@@ -131,18 +127,17 @@ type Safe = {
   fail: Map<string, string>;            // why each failed item is out of scope
   log: Array<[Map<string, string> | Set<string>, string]>; // the undo log (see Trail)
   groups: Map<Name, Group>;             // the groups found, kept from pass to pass
-  inst: Map<Name, [Name, HTerm[]]>;     // each template instance's template and ~ arguments (its key in book.tmps)
+  inst: Map<Name, [Name, HTerm[]]>;     // book.tmps inverted
   stack: string[];                      // the items going out, outermost first
   going: Set<string>;                   // the same, as a set
   grew: boolean;                        // this pass grew a group
-  consts: Map<string, Name>;            // the root constants by place and type
-  uses: WeakMap<O, Map<number, number>>; // each kernel term's live uses, kept once counted
-  fin: Map<string, boolean>;            // each call's verdict: η-long or whole (see eta_finite)
-  keys: WeakMap<HTerm, string[]>;       // each type's key there, by depth
+  consts: Map<string, Name>;            // by place, type and model
+  uses: WeakMap<O, Map<number, number>>; // live uses by level
+  fin: Map<string, boolean>;            // η-long or whole
+  keys: WeakMap<HTerm, string[]>;       // fin keys by depth
 };
 
-// a model search's fuel left, its round's depth, and whether that round
-// cut a branch at the depth or the fuel
+// A cut means the search hit the fuel or depth limit.
 type Probe = { left: number; depth: number; cut: boolean };
 
 // Constants
@@ -151,9 +146,7 @@ type Probe = { left: number; depth: number; cut: boolean };
 // a Nat literal longer than this goes out as arithmetic on shorter ones
 const NAT_MAX = 4096;
 
-// a model search's work: a step per type it visits and per character of
-// the datatype keys it builds, in rounds of doubling depth from
-// MODEL_DEPTH
+// One step per type and per character of a datatype key.
 const MODEL_FUEL = 1 << 22;
 const MODEL_DEPTH = 8;
 
@@ -163,7 +156,9 @@ const LEAN_VERSION = "4.34.0";
 const QS = ["Q0", "Q1", "Q2"];
 const MARK = ["-", "", "+"];
 
-// the unit type and value
+// the empty type, unit type and unit value
+const ET: O = { $: "Enu", ks: [] };
+const EFQ: O = { $: "Efq" };
 const UT: O = { $: "Enu", ks: ["()"] };
 const UV = lab("()");
 
@@ -189,9 +184,7 @@ function oos(why: string, E = Scope_Error): never {
 // Book
 // ====
 
-// the BendTT text of a checked book: every def and datatype not in base,
-// in bend2's fill order, and what they name; oos says why each book name
-// is out of scope (see the header)
+// Elaborate non-base roots in fill order and their dependencies.
 type Out = { text: string; oos: string[] };
 
 function safe_book(book: Book): Out {
@@ -213,9 +206,7 @@ function safe_book(book: Book): Out {
   }
 }
 
-// one pass at the groups found so far, or null when it is stale: it grew
-// a group some item had already gone out at, or a mention named a member
-// on its own before the member's group was found
+// Retry if a group grew or a name emitted alone later joined one.
 function safe_pass(book: Book, groups: Map<Name, Group>, inst: Safe["inst"]): Out | null {
   const g0 = groups.size;
   const e: Safe = { book, mb: { ...book, tlds: Object.create(book.tlds) as Book["tlds"] }, out: [], names: new Map(), seen: new Set(),
@@ -235,22 +226,27 @@ function safe_pass(book: Book, groups: Map<Name, Group>, inst: Safe["inst"]): Ou
       roots.push([k, [n], null]);
     }
   }
-  for (let it = e.todo.pop(); it !== undefined; it = e.todo.pop()) {
-    item_try(e, it[0], it[1]);
+  while (e.todo.length) {
+    item_try(e, ...e.todo.pop()!);
   }
   if (e.grew || groups.size > g0 && [...e.names.keys()].some((key) => key[0] !== "\t" && groups.has(key.split("\n")[0]))) {
     return null;
   }
   // a def that names a def out of scope is out too
-  const bad = new Map(e.fail);
+  const bad = e.fail;
   if (bad.size || e.consts.size) {
-    const defs = new Map(e.out.map((d) => [d[0], d]));
+    const defs = new Map<string, Item>();
+    for (const d of e.out) {
+      defs.set(d[0], d);
+    }
     if (bad.size) {
       propagate(defs, bad, (_, r) => "names " + B.name_key(r) + ", out of scope: " + bad.get(r));
       bad.forEach((_, k) => defs.delete(k));
       e.out = [...defs.values()];
     }
-    model_pass(e, defs);
+    if (e.consts.size) {
+      model_pass(e, defs);
+    }
   }
   // a def is out at its instances' reasons, else at its λ-match's; with
   // neither, it reaches no kernel def
@@ -263,30 +259,57 @@ function safe_pass(book: Book, groups: Map<Name, Group>, inst: Safe["inst"]): Ou
   return { text: book_show(e), oos: gone };
 }
 
-// Each finite ~ parameter (Quant or an enum) ranges over every value;
-// the rest stand at opaque constants shared across roots by place, type
-// and model. Return the instances' names and, for finite parameters, a
-// λ-match at ∀y:A -> <()> checking coverage and each instance against
-// k's type G (not which arm names which). Arms name instances bare only
-// if G calls a template at a bound ~ parameter.
+// Split each finite ~ (Quant or enum); share other constants by place,
+// type and model. Check each instance at G (k's type) or refute a
+// column. If G calls a template at a bound ~, name instances bare.
+// The cover checks every arm, not which arm names which instance.
 function root_emit(e: Safe, k: Name): [string[], string | null] {
   const tld = e.book.tlds[k];
+  if (tld.$ !== "Def" || tld.x === 0) {
+    return [[item_try(e, k, [])], null];
+  }
   const ns: string[] = [];
-  // k's type G: undefined until a finite parameter, null if it cannot go out
+  const chosen = inst_pick(e, k);
+  const s = scope_nil();
+  const tm = (x: HTerm) => term(e, s, x, false);
+  // undefined until a split or refutation, null if G cannot go out
   let G: O | null | undefined;
-  let ps: Binder[] = [];
-  // a column's kernel term, made once for every leaf below it
+  const cover = () => {
+    if (G !== undefined) {
+      return;
+    }
+    const m = trail(e);
+    try {
+      const t = tele_open(e, s, tld.T, [], tld.x);
+      G = ascribe(lams(e, t.ps, term(e, t.s, t.T, false)), alls(t.ps, { $: "Typ", q: lab("Q1") }));
+    } catch (x) {
+      if (!(x instanceof Open_Error)) {
+        throw x;
+      }
+      undo(e, m);
+      G = null;
+    }
+  };
+  // G at the closed prefix and any remaining binders; all ~ are erased
   const kc = new Map<HTerm, O>();
-  const nx = tld.$ === "Def" ? tld.x : 0;
-  const chosen = nx ? inst_pick(e, k) : null;
-  const col = (v: HTerm) => kc.get(v) ?? kc.set(v, term(e, scope_nil(), v, false)).get(v)!;
-  // Only the template prefix is specialized, so each domain is closed.
+  const goal = (cs: HTerm[], ps?: Binder[]) => {
+    let g = vr(0);
+    for (const v of cs) {
+      g = app(g, kc.get(v) ?? kc.set(v, tm(v)).get(v)!, 0);
+    }
+    if (ps) {
+      for (const [, l] of ps) {
+        g = app(g, vr(l), 0);
+      }
+    }
+    return g;
+  };
   const go = (T: HTerm, cs: HTerm[], d: number): O => {
     const j = cs.length;
-    if (j === nx) {
+    if (j === tld.x) {
       const n = item_try(e, k, cs);
       ns.push(n);
-      return G == null ? ref(n) : { $: "Ann", x: ref(n), T: apps(vr(0), ps.map(([q], j) => [q, col(cs[j])])) };
+      return G ? ascribe(ref(n), goal(cs)) : ref(n);
     }
     const F = B.tele_head(e.book, T, B.ctx_nil(), k);
     const at = (v: HTerm, d1 = d) => go(F.B(v), [...cs, v], d1);
@@ -295,38 +318,36 @@ function root_emit(e: Safe, k: Name): [string[], string | null] {
     const vs: HTerm[] | null = A.$ === "Qnt" ? [B.None(), B.Lone(), B.Many()].map((q) => B.Qua(q))
       : adt !== null && adt.c.every((c) => wnf(e.book, c.T).$ !== "All") ? adt.c.map((c) => B.Ctr(c.k, [])) : null;
     if (vs !== null) {
-      if (G === undefined) {
-        G = null;
-        const m = trail(e);
-        try {
-          const t = tele_open(e, scope_nil(), tld.T, [], nx);
-          const b = term(e, t.s, t.T, false);
-          G = { $: "Ann", x: lams(e, t.ps, b), T: alls(t.ps, { $: "Typ", q: lab("Q1") }) };
-          ps = t.ps;
-        } catch (x) {
-          if (!(x instanceof Open_Error)) {
-            throw x;
-          }
-          undo(e, m);
-        }
-      }
+      cover();
       const hs = vs.map((v): O => ({ $: "Let", q: 0, l: d, v: at(v, d + 1), f: UV }));
-      const M: O = adt === null ? mats(QS, (i) => hs[i])
-        : { $: "Prj", h: mats(adt.c.map((c) => name_tt(c.k)), (i) => unit(hs[i])) };
-      return { $: "Ann", x: M, T: { $: "All", q: 1, l: d, A: term(e, scope_nil(), A, false), B: UT } };
+      const M = adt === null ? mats(QS, (i) => hs[i])
+        : prj(mats(adt.c.map((c) => name_tt(c.k)), (i) => unit(hs[i])));
+      return ascribe(M, alls([[1, d, tm(A)]], UT));
     }
     // roots share a constant only where they give it the same model
     const f = chosen === null ? null : fit(e, k, chosen[j], F.A);
     const key = item_key(String(j), [F.A, f]);
     const kept = e.consts.get(key);
-    if (kept !== undefined) {
+    if (kept) {
       return at(B.Ref(kept));
     }
     let c = k + "~" + F.k;
-    while (e.book.tlds[c] !== undefined) {
+    while (e.book.tlds[c]) {
       c += "~";
     }
     const m = f ?? model(e, F.A);
+    if (!m && A.$ === "Eql" && !tld.u) {
+      // J transports () to <>. Bind the impossible column, proving
+      // the whole remaining telescope by absurdity (or just <> without G).
+      const P = apart(tm(datum(e, A.a)), tm(datum(e, A.b)), d + 3)
+        ?? oos("no model for " + B.name_key(c));
+      cover();
+      const { ps } = tele_open(e, { ...s, D: d }, F, [], G ? tld.x - j : 1);
+      const R = G ? alls(ps.slice(1), goal(cs, ps)) : ET;
+      const h: O = { $: "Rwt", e: vr(d), l: d + 1, P: app(P, vr(d + 1)), f: UV };
+      const x = app(ascribe(EFQ, alls([[1, d + 1, ET]], R)), h);
+      return ascribe(lam(1, d, x), alls([[1, d, ps[0][2]]], R));
+    }
     const def: Def = { $: "Def", n: 0, x: 0, T: F.A, v: null };
     e.book.tlds[c] = def;
     e.mb.tlds[c] = { ...def, v: m };
@@ -339,8 +360,27 @@ function root_emit(e: Safe, k: Name): [string[], string | null] {
   }
   const v: O = { $: "Let", q: 0, l: 1, v: h, f: UV };
   const n = fresh(e, name_tt(k));
-  e.out.push([n, UT, G === null ? v : { $: "Let", q: 0, l: 0, v: G, f: v }, false]);
+  e.out.push([n, UT, G ? { $: "Let", q: 0, l: 0, v: G, f: v } : v, false]);
   return [ns, n];
+}
+
+// A predicate separating two constructor trees, or null when stuck.
+// Split equal tags to expose their fields. The kernel checks that the
+// predicate gives <()> on a and <> on b; model search alone proves nothing.
+function apart(a: O, b: O, d: number): O | null {
+  if (a.$ === "Lab" && b.$ === "Lab" && a.k !== b.k) {
+    return { $: "Mat", k: a.k, h: UT, m: lam(1, d, ET) };
+  }
+  if (a.$ !== "Tup" || b.$ !== "Tup") {
+    return null;
+  }
+  if (a.q > 0 && a.a.$ === "Lab" && b.a.$ === "Lab") {
+    const h = a.a.k === b.a.k ? apart(a.b, b.b, d) : lam(1, d, UT);
+    return h && prj({ $: "Mat", k: a.a.k, h, m: lams2(1, d, ET) });
+  }
+  const f = apart(a.a, b.a, d + 2);
+  const h = f ? lam(1, d + 1, app(f, vr(d))) : apart(a.b, b.b, d + 1);
+  return h && prj(lam(a.q, d, h));
 }
 
 // item_ref, with a failure kept as the item's reason
@@ -457,21 +497,19 @@ function adt_emit(e: Safe, cols: Cols, n: string, tld: ADT): void {
   const Enu: O = { $: "Enu", ks };
   e.out.push([am, alls(ps, { $: "All", q: 1, l: t, A: Enu, B: G }), lams(e, ps, mats(ks, (i) => fs(tld.c[i]))), false]);
   const at = (k: string) => apps(ref(k), ps.map(([q, l]) => [q, vr(l)]));
-  e.out.push([n, alls(ps, G), lams(e, ps, { $: "Sig", q: 1, l: t, A: Enu, B: apps(at(am), [[1, vr(t)]]) }), false]);
+  e.out.push([n, alls(ps, G), lams(e, ps, { $: "Sig", q: 1, l: t, A: Enu, B: app(at(am), vr(t)) }), false]);
   if (tld.c.length === 0) {
-    e.out.push([fresh(e, n + ".efq"), alls(ps, { $: "All", q: 1, l: t, A: at(n), B: { $: "Enu", ks: [] } }), lams(e, ps, { $: "Prj", h: { $: "Efq" } }), false]);
+    e.out.push([fresh(e, n + ".efq"), alls(ps, alls([[1, t, at(n)]], ET)), lams(e, ps, prj(EFQ)), false]);
   }
 }
 
-// T's first n parameters, from scope s: a column goes to xs at its checked
-// domain, and to later domains so too (a λ, see lam_typed); any other binds
-// a kernel variable. Returns the binders, the arguments, the scope and the
-// rest of T
+// Specialize the prefix at its checked domains (see lam_typed) and
+// bind kernel variables for the remaining parameters up to n.
 function tele_open(e: Safe, s: Scope, T: HTerm, cols: Cols, n: number) {
   const r = { s, ps: [] as Binder[], xs: [] as HTerm[], T };
   for (let j = 0; j < n; j++) {
-    const F = wnf(e.book, r.T);
-    if (F.$ !== "All") {
+    const F = all_of(e, r.T);
+    if (!F) {
       break;
     }
     const q = quant(F.q);
@@ -488,8 +526,8 @@ function tele_open(e: Safe, s: Scope, T: HTerm, cols: Cols, n: number) {
 
 // a λ column at A, bare so it β-reduces, its body typed at A's codomain
 function lam_typed(e: Safe, v: HTerm, A: HTerm): HTerm {
-  const G = wnf(e.book, A);
-  return v.$ === "Lam" && G.$ === "All" ? B.Lam(v.k, v.i, (x: HTerm) => lam_typed(e, v.f(x), G.B(x)), v.s, v.q) : typed(v, A);
+  const G = all_of(e, A);
+  return v.$ === "Lam" && G ? B.Lam(v.k, v.i, (x: HTerm) => lam_typed(e, v.f(x), G.B(x)), v.s, v.q) : typed(v, A);
 }
 
 // Specialize
@@ -522,11 +560,10 @@ function subst(t: HTerm, d: number, f: (o: Record<string, unknown>) => HTerm | u
 
 // Model
 // -----
-// An instance stuck on a variable folds back to its name. In an opaque
-// model only, use the instance in the goal instead of its closed twin.
-// Copy just the model's dependencies that name a twin, transitively;
-// the kernel checks the copies with all models transparent. The open
-// instance keeps its body, so generic proofs can still compute with it.
+// A stuck instance folds back to its name. In opaque models only, use
+// the goal's instance for its closed twin. Copy affected dependencies
+// transitively. The kernel checks the copies with models transparent;
+// generic proofs can still compute with the original open instance.
 function model_pass(e: Safe, defs: Map<string, Item>): void {
   let changed = false;
   for (const d of e.out) {
@@ -570,28 +607,22 @@ function model_pass(e: Safe, defs: Map<string, Item>): void {
   if (!changed) {
     return;
   }
-  const out: Item[] = [];
+  e.out.length = 0;
   const emit = (k: string) => {
     const d = defs.get(k);
     if (d) {
       defs.delete(k);
       o_refs(d[2], new Set(), true).forEach(emit);
-      out.push(d);
+      e.out.push(d);
     }
   };
   defs.forEach((_, k) => emit(k));
-  e.out = out;
 }
 
-// A model is built from λs, constructors, Unit or reflexivity, reading
-// opaque defs at their models. Each constructor field needs one, and a
-// datatype already on the path is skipped, so an empty type has none. A
-// live variable of the goal type is the codomain's own, used once: the
-// projection pass tries it before constructors ({a == sub(add(a, b), b)}
-// needs it; commutativity can use constants). If both passes fail, a
-// checked def of the type stands in (a body, no ~ parameters, not
-// @unsafe), which the kernel checks too.
-
+// Search with models transparent. Use λs, Unit, reflexivity and
+// constructors, skipping datatypes on the current path. Try live
+// variables of the goal type after constructors, then before them
+// (e.g. for sub(add(a,b),b)). Finally try a checked non-template def.
 function model(e: Safe, T: HTerm): HTerm | null {
   const m = model_by(e, T, false) ?? model_by(e, T, true);
   if (m !== null) {
@@ -636,9 +667,8 @@ function fit(e: Safe, k: Name, x: HTerm, T: HTerm): HTerm | null {
   }
 }
 
-// a round that cuts no branch finds what an unbounded search would; one
-// that does is retried deeper while fuel lasts, and the first model a
-// cut round found stands only when none is left (the kernel checks it)
+// Retry truncated searches deeper while fuel lasts. Keep the first
+// partial success only if no round finishes; the kernel checks it.
 function model_by(e: Safe, T: HTerm, proj: boolean): HTerm | null {
   const probe: Probe = { left: MODEL_FUEL, depth: MODEL_DEPTH, cut: true };
   let m: HTerm | null = null;
@@ -834,11 +864,11 @@ function tree(e: Safe, s: Scope, t: HTerm, fs: Chain[]): O {
   }
   // inside a chain, split the field off first; else take the column
   const fs2 = top === undefined ? fs : [...fs.slice(0, -1), { ...top, n: top.n - 1 }];
-  const wrap = (o: O): O => top === undefined ? o : { $: "Prj", h: o };
+  const wrap = (o: O): O => top === undefined ? o : prj(o);
   const q = all === null ? 1 : quant(all.q);
   if (x.$ === "Lam") {
     const l = s.D;
-    const empty: O[] = q > 0 && all !== null && no_ctr_left(e, all.A) ? [...s.empty, { $: "App", q: 1, f: { $: "Prj", h: { $: "Efq" } }, x: vr(l) }] : s.empty;
+    const empty: O[] = q > 0 && all !== null && no_ctr_left(e, all.A) ? [...s.empty, app(prj(EFQ), vr(l))] : s.empty;
     const s2 = scope_var({ ...s, empty }, all?.A ?? null, q);
     const y: HTerm = B.Var(x.k, s.d);
     const f = tree(e, s2, typed(x.f(y), all?.B(y)), fs2);
@@ -855,11 +885,11 @@ function tree(e: Safe, s: Scope, t: HTerm, fs: Chain[]): O {
   // λx => (λ{..} x y..)
   const mat = (cv: number[], dry: boolean): O => {
     if (cv.length === 0) {
-      return wrap({ $: "Prj", h: swi(e, { ...s, dry }, x, T, fs2, []) });
+      return wrap(prj(swi(e, { ...s, dry }, x, T, fs2, [])));
     }
     const l = s.D;
     const sw = swi(e, scope_hide({ ...s, dry, again: true }, q), x, T, fs2, cv);
-    return wrap({ $: "Lam", q, l, f: apps({ $: "Prj", h: sw }, [[q, vr(l)], ...cv.map((y): [Q, O] => [s.kq[y] ?? 1, vr(y)])]) });
+    return wrap(lam(q, l, apps(prj(sw), [[q, vr(l)], ...cv.map((y): [Q, O] => [s.kq[y] ?? 1, vr(y)])])));
   };
   // the arms, to count uses: dry inside a match being built again (an
   // inner match is then only the variables it names, once each, as after
@@ -886,7 +916,7 @@ function tree(e: Safe, s: Scope, t: HTerm, fs: Chain[]): O {
     return js.length > 0 && mentions(B.term_lower(b.T, s.d), (k) => js.includes(k)) ? [...vs, ...ls] : vs;
   }, cv1).sort((a, b) => a - b);
   if (s.dry) {
-    return apps({ $: "Efq" }, [...Array(s.D).keys()].filter((l) => us.has(l)).map((l) => [use(l) > 0 ? 1 : 0, vr(l)]));
+    return apps(EFQ, [...Array(s.D).keys()].filter((l) => us.has(l)).map((l) => [use(l) > 0 ? 1 : 0, vr(l)]));
   }
   if (cv.length === 0 && !s.again) {
     return o;
@@ -902,7 +932,7 @@ function swi(e: Safe, s: Scope, t: HTerm, T: HTerm | null, fs: Chain[], cv: numb
   switch (x.$) {
     case "Efq": {
       if (all === null || no_ctr_left(e, all.A) || s.empty.length === 0) {
-        return { $: "Efq" };
+        return EFQ;
       }
       // tags remain, but a live tag in scope is of the empty enum
       return lams2(quant(all.q), s.D, convoy_bind(e, scope_hide(scope_hide(s)), cv, (s2) => s2.empty[0]));
@@ -922,7 +952,7 @@ function swi(e: Safe, s: Scope, t: HTerm, T: HTerm | null, fs: Chain[], cv: numb
       const q = quant(all.q);
       const l = s.D;
       const f = x.$ === "Lam" ? x : B.term_strip(eta(t, all)) as Of<"Lam">;
-      const empty: O[] = q > 0 && no_ctr_left(e, all.A) ? [...s.empty, { $: "App", q: 1, f: { $: "Efq" }, x: vr(l) }] : s.empty;
+      const empty: O[] = q > 0 && no_ctr_left(e, all.A) ? [...s.empty, app(EFQ, vr(l))] : s.empty;
       const s2 = { ...scope_hide(scope_hide(s, q), q), empty, tags: [...s.tags, l] };
       // the default's binder is the pair of the tag and the fields
       const pair: O = { $: "Tup", q: 1, a: vr(l), b: vr(l + 1) };
@@ -935,7 +965,7 @@ function swi(e: Safe, s: Scope, t: HTerm, T: HTerm | null, fs: Chain[], cv: numb
 
 // λt => λf => b at q, a default's tag and fields
 function lams2(q: Q, l: number, b: O): O {
-  return { $: "Lam", q, l, f: { $: "Lam", q, l: l + 1, f: b } };
+  return lam(q, l, lam(q, l + 1, b));
 }
 
 // the goals of a bare match of type all: c's arm at c's fields, then
@@ -1157,8 +1187,8 @@ function args(e: Safe, s: Scope, k: Name | O, T: HTerm | null, xs: HTerm[], live
   const ps: Arg[] = [];
   let U = T;
   xs.forEach((x, j) => {
-    const F = U === null ? U : wnf(e.book, U);
-    if (F?.$ !== "All") {
+    const F = all_of(e, U);
+    if (!F) {
       return oos("an application past its head's known type");
     }
     const v = j < nx ? closed_val(e, s, x) ?? oos("a template argument that depends on a run-time value", Open_Error) : null;
@@ -1312,7 +1342,7 @@ function group_call(e: Safe, s: Scope, g: Group, m: Name, ps: Arg[], R: HTerm, l
   const sel = tup([[1, lab(name_tt(g.k))]]);
   const x = apps(ref(k), [...pass(e, s, k, ps.slice(0, n), live, g.qs),
     [1, m === g.k ? sel : tup([[1, lab(name_tt(m))], [1, sel]])], ...pass(e, s, k, ps.slice(n), live)]);
-  return { $: "Ann", x, T: term(e, s, R, false) };
+  return ascribe(x, term(e, s, R, false));
 }
 
 // the group at the specialized lead arguments cols: ∀lead -> ∀s:Sel ->
@@ -1330,8 +1360,8 @@ function group_emit(e: Safe, g: Group, cols: Cols, n: string): void {
   };
   // the selector's match: a member's arm past its tag (and a helper's ((.k, ()), ()))
   const tags = g.ms.map(name_tt);
-  const sel = (f: (m: Name) => O): O => ({ $: "Prj", h: mats(tags, (i) => i === 0 ? unit(f(g.ms[i]))
-    : { $: "Prj", h: { $: "Prj", h: mats([name_tt(g.k)], () => unit(unit(f(g.ms[i])))) } }) });
+  const sel = (f: (m: Name) => O) => prj(mats(tags, (i) => i === 0 ? unit(f(g.ms[i]))
+    : prj(prj(mats([tags[0]], () => unit(unit(f(g.ms[i]))))))));
   const l0 = s.D;
   const s0 = scope_hide(s, 1);
   const mode = sel((m) => {
@@ -1340,8 +1370,8 @@ function group_emit(e: Safe, g: Group, cols: Cols, n: string): void {
   });
   // the selectors' type: Σt:<tags> -> (λ{k: <()>; h: Σ(Σ<k> -> <()>) -> <()>; ..} t)
   const help: O = alls([[1, l0 + 1, alls([[1, l0 + 1, { $: "Enu", ks: [name_tt(g.k)] }]], UT, "Sig")]], UT, "Sig");
-  const Sel = alls([[1, l0, { $: "Enu", ks: tags }]], apps(mats(tags, (i) => i === 0 ? UT : help), [[1, vr(l0)]]), "Sig");
-  const To = alls([...ls, [1, l0, Sel]], apps(mode, [[1, vr(l0)]]));
+  const Sel = alls([[1, l0, { $: "Enu", ks: tags }]], app(mats(tags, (i) => i === 0 ? UT : help), vr(l0)), "Sig");
+  const To = alls([...ls, [1, l0, Sel]], app(mode, vr(l0)));
   const ks = ls.filter(([q]) => q === 1).map(([, l]) => l);
   const body = sel((m) => convoy_bind(e, s0, ks, (s2) => {
     const r = rest(s2, m);
@@ -1392,9 +1422,9 @@ function arg_term(e: Safe, s: Scope, x: HTerm, A: HTerm, live: boolean): O {
 // down: the kernel's fit compares binders exactly, where bend2 lets a
 // function fit a domain whose binders differ
 function qsig_eq(e: Safe, T: HTerm, A: HTerm, d: number): boolean {
-  const F = wnf(e.book, T), G = wnf(e.book, A);
-  if (F.$ !== "All" || G.$ !== "All") {
-    return F.$ !== "All" && G.$ !== "All";
+  const F = all_of(e, T), G = all_of(e, A);
+  if (!F || !G) {
+    return F === G;
   }
   const x: HTerm = B.Var(G.k, d);
   return F.q.$ === G.q.$ && qsig_eq(e, F.B(x), G.B(x), d + 1);
@@ -1449,7 +1479,7 @@ function let_term(e: Safe, s: Scope, x: Of<"Let">, live: boolean, inl = new Set<
     const q = quant(x.q[j]);
     const V = open(x.v[j])[1];
     if (inl.has(j)) {
-      s2 = scope_bind(s2, { $: "Efq" }, V, x.v[j]);
+      s2 = scope_bind(s2, EFQ, V, x.v[j]);
       continue;
     }
     // a parallel let's value sees s's variables, below the lets before it
@@ -1564,7 +1594,7 @@ function is_o(v: unknown): v is O {
 }
 
 function apps(f: O, xs: Array<[Q, O]>): O {
-  return xs.reduce<O>((g, [q, x]) => ({ $: "App", q, f: g, x }), f);
+  return xs.reduce<O>((g, [q, x]) => app(g, x, q), f);
 }
 
 // the tuple (x, y, .., ()), each at its quantity: a constructor's, or a
@@ -1579,7 +1609,7 @@ function alls(ps: Binder[], b: O, $: "All" | "Sig" = "All"): O {
 
 // h runs from the last label to the first: what it names goes out in that order
 function mats(ks: string[], h: (i: number) => O): O {
-  return ks.reduceRight<O>((m, k, i) => ({ $: "Mat", k, h: h(i), m }), { $: "Efq" });
+  return ks.reduceRight<O>((m, k, i) => ({ $: "Mat", k, h: h(i), m }), EFQ);
 }
 
 // the match that splits a Σ chain's unit, then h
@@ -1589,7 +1619,7 @@ function unit(h: O): O {
 
 // λs over b, at the binders ps; one that uses its variable twice copies it
 function lams(e: Safe, ps: Array<[Q, number, ...unknown[]]>, b: O): O {
-  return ps.reduceRight<O>((f, [q, l]) => ({ $: "Lam", q: copies(e, q, f, [l]), l, f }), b);
+  return ps.reduceRight<O>((f, [q, l]) => lam(copies(e, q, f, [l]), l, f), b);
 }
 
 // q, or 2 if q = 1 and b uses one of the levels ls twice: its binder copies
@@ -1601,9 +1631,8 @@ function copies(e: Safe, q: Q, b: O, ls: number[]): Q {
 // o, annotated at T unless the kernel infers it; with no T, why says
 // why it cannot go out
 function ann(e: Safe, s: Scope, o: O, T: HTerm | null, why: string): O {
-  return inferable(o) ? o : T !== null ? { $: "Ann", x: o, T: term(e, s, T, false) } : oos(why);
+  return inferable(o) ? o : T ? ascribe(o, term(e, s, T, false)) : oos(why);
 }
-
 function inferable(o: O): boolean {
   return o.$ === "App" ? inferable(o.f) : ["Var", "Ref", "Ann", "Typ", "Min", "All", "Enu", "Eql"].includes(o.$);
 }
