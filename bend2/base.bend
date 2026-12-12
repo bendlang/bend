@@ -1955,13 +1955,10 @@ law F32.show:
   for a: F32
   String
 
-law F32.bits:
-  for a: F32
-  U32
-
-law F32.read:
-  for s: String
-  Maybe<&2, F32>
+def F32.bits(a: F32) -> U32:
+  match a:
+    case F32{w}:
+      U32{w}
 
 def F32.min(a: F32, b: F32) -> F32:
   match a b:
@@ -2638,6 +2635,230 @@ def U32.hex.go(f, n, acc):
 # a's hex digits, none for 0
 def U32.hex(a: U32) -> String:
   U32.hex.go(8n, a, SNil{})
+
+# Read a decimal as bits, with no intermediate float. Once the leading
+# one (if normal) and 23 fraction bits are gone, round up on a guard one
+# followed by any one, or on an exact tie with an odd low bit. Increment
+# the whole encoding: the carry crosses into the next exponent, even from
+# subnormal to normal, and from 2^128 - 2^104 to infinity.
+def F32.read.round(+x: U32, rest: List<Bool>) -> U32:
+  up = Bool.not(U32.is_even(x)) || List.any(~&1, ~Bool, ~(b => b), rest)
+  Bool.pick(U32, up, U32.inc(x), x)
+
+def F32.read.pack(n: Nat, bits: List<Bool>, x: U32) -> U32:
+  match n bits x:
+    case 0n True{} <> t v:
+      F32.read.round(v, t)
+    case 0n _ v:
+      v
+    case 1n+p Nil{} v:
+      U32.shln(v, 1n+p)
+    case 1n+p b <> t U32{w}:
+      F32.read.pack(p, t, U32{Word.shl.put(32n, b, w)})
+
+# e is the biased exponent of the first bit. At zero there is no
+# implicit one: the next bit already has weight 2^-127.
+def F32.read.normalize(e: Nat, bits: List<Bool>) -> U32:
+  match e bits:
+    case 0n bs:
+      F32.read.pack(23n, bs, 0)
+    case 1n+p Nil{}:
+      0
+    case 1n+p False{} <> t:
+      F32.read.normalize(p, t)
+    case 1n+p True{} <> t:
+      F32.read.pack(23n, t, U32.from_nat(1n+p))
+
+def F32.read.trim(ds: List<&2, Nat>) -> List<&2, Nat>:
+  match ds:
+    case 0n <> t:
+      F32.read.trim(t)
+    case rest:
+      rest
+
+def F32.read.step(-A: Type, qr: Nat & Nat, k: Nat -> Nat -> A) -> A:
+  (q, r) = qr
+  k(q, r)
+
+# Halve an integer, highest digit first: d = 2q + r leaves q + c
+# and carries 5r. Double a fraction, lowest digit first: d = 5q + r
+# leaves 2r + c and carries q. The final carry gives the next bit;
+# trim zeros on the starting end so an empty list means exactly zero.
+def F32.read.shift(ds: List<&2, Nat>, half: Bool, c: Nat, rev: List<&2, Nat>,
+  -A: Type, k: Bool -> List<&2, Nat> -> A) -> A:
+  match ds half:
+    case Nil{} _:
+      k(Nat.is_ne(c, 0n), F32.read.trim(List.reverse(&2, Nat, rev)))
+    case d <> t True{}:
+      F32.read.step(A, Nat.divmod(d, 2n), q => r =>
+        F32.read.shift(t, True{}, Nat.mul(r, 5n), Nat.add(c, q) <> rev, A, k))
+    case d <> t False{}:
+      F32.read.step(A, Nat.divmod(d, 5n), q => r =>
+        F32.read.shift(t, False{}, q, Nat.add(c, Nat.double(r)) <> rev, A, k))
+
+# The last possible guard has weight 2^-150. A nonzero remainder past
+# it contributes a sticky bit, however far away its first one is.
+def F32.read.fraction(n: Nat, ds: List<&2, Nat>) -> List<Bool>:
+  match n ds:
+    case _ Nil{}:
+      Nil{}
+    case 0n _:
+      [True{}]
+    case 1n+p digits:
+      F32.read.shift(digits, False{}, 0n, [], List<Bool>, b => rest =>
+        b <> F32.read.fraction(p, rest))
+
+def F32.read.integer(n: Nat, ds: List<&2, Nat>, e: Nat, bits: List<Bool>) -> U32:
+  match n ds:
+    case _ Nil{}:
+      F32.read.normalize(e, bits)
+    case 0n _:
+      2139095040
+    case 1n+p digits:
+      F32.read.shift(digits, True{}, 0n, [], U32, b => rest =>
+        F32.read.integer(p, rest, 1n+e, b <> bits))
+
+# Move the point n places from the left, padding with zeros if necessary.
+def F32.read.point(n: Nat, ds: List<&2, Nat>, rev: List<&2, Nat>) -> U32:
+  match n ds:
+    case 0n rest:
+      a = F32.read.trim(List.reverse(&2, Nat, rev))
+      b = F32.read.trim(List.reverse(&2, Nat, rest))
+      F32.read.integer(128n, a, 126n, F32.read.fraction(150n, b))
+    case 1n+p Nil{}:
+      F32.read.point(p, [], 0n <> rev)
+    case 1n+p d <> t:
+      F32.read.point(p, t, d <> rev)
+
+def F32.read.pad(n: Nat, ds: List<&2, Nat>) -> List<&2, Nat>:
+  match n:
+    case 0n:
+      ds
+    case 1n+p:
+      0n <> F32.read.pad(p, ds)
+
+def F32.read.scale(ds: List<&2, Nat>, +n: Nat, down: Bool, +e: Nat) -> U32:
+  match down:
+    case False{}:
+      F32.read.point(Nat.add(n, e), ds, [])
+    case True{}:
+      F32.read.point(Nat.sub(n, e), F32.read.pad(Nat.sub(e, n), ds), [])
+
+def F32.read.sign(s: String) -> Bool & String:
+  match s:
+    case SNil{}:
+      (False{}, "")
+    case SCon{Chr{+x}, +t}:
+      +neg = U32.is_eq(x, 45)
+      (neg, Bool.pick(String, neg || U32.is_eq(x, 43), t, SCon{Chr{x}, t}))
+
+# Consume a digit prefix into rev and leave the first non-digit untouched.
+law F32.read.digits:
+  for s: String
+  for rev: List<&2, Nat>
+  List<&2, Nat> & String
+
+def F32.read.digit(t: String, rev: List<&2, Nat>, x: U32, d: U32, ok: Bool) ->
+  List<&2, Nat> & String:
+  match ok:
+    case True{}:
+      F32.read.digits(t, U32.to_nat(d) <> rev)
+    case False{}:
+      (rev, SCon{Chr{x}, t})
+
+def F32.read.digits(s, rev):
+  match s:
+    case SNil{}:
+      (rev, "")
+    case SCon{Chr{+x}, t}:
+      +d = U32.sub(x, 48)
+      F32.read.digit(t, rev, x, d, U32.is_lt(d, 10))
+
+def F32.read.dot(s: String) -> String:
+  match s:
+    case SNil{}:
+      ""
+    case SCon{Chr{+x}, +t}:
+      Bool.pick(String, U32.is_eq(x, 46), t, SCon{Chr{x}, t})
+
+def F32.read.exponent(ds: List<&2, Nat>, +limit: Nat, acc: Nat) -> Nat:
+  match ds:
+    case Nil{}:
+      acc
+    case d <> t:
+      n = Nat.add(Nat.mul(acc, 10n), d)
+      F32.read.exponent(t, limit, Nat.min(limit, n))
+
+# An exponent larger than the number of digits plus 46 can only
+# overflow or underflow a nonzero mantissa. Saturate, but check every
+# digit and keep zero zero, including for huge positive exponents.
+def F32.read.power(+ds: List<&2, Nat>, n: Nat, down: Bool,
+  exp: List<&2, Nat> & String, ok: Bool) -> Maybe<&2, U32>:
+  match exp ok:
+    case (d <> t, SNil{}) True{}:
+      limit = Nat.add(46n, List.length(&2, Nat, ds))
+      e = F32.read.exponent(List.reverse(&2, Nat, d <> t), limit, 0n)
+      Some{F32.read.scale(ds, n, down, e)}
+    case _ _:
+      None{}
+
+def F32.read.exp(ds: List<&2, Nat>, n: Nat, signed: Bool & String, ok: Bool) ->
+  Maybe<&2, U32>:
+  (down, t) = signed
+  F32.read.power(ds, n, down, F32.read.digits(t, []), ok)
+
+def F32.read.special(inf: Bool, nan: Bool) -> Maybe<&2, U32>:
+  match inf nan:
+    case True{} _:
+      Some{2139095040}
+    case _ True{}:
+      Some{2143289344}
+    case _ _:
+      None{}
+
+def F32.read.suffix(part: List<&2, Nat> & String, n: Nat, text: String) ->
+  Maybe<&2, U32>:
+  match part:
+    case (Nil{}, _):
+      +word = String.to_lower(text)
+      F32.read.special(String.eq(word, "inf") || String.eq(word, "infinity"),
+        String.eq(word, "nan"))
+    case (ds, SNil{}):
+      Some{F32.read.point(n, List.reverse(&2, Nat, ds), [])}
+    case (ds, SCon{Chr{+x}, t}):
+      F32.read.exp(List.reverse(&2, Nat, ds), n, F32.read.sign(t),
+        U32.is_eq(x, 69) || U32.is_eq(x, 101))
+
+def F32.read.decimal(part: List<&2, Nat> & String, text: String) ->
+  Maybe<&2, U32>:
+  match part:
+    case (+whole, tail):
+      F32.read.suffix(F32.read.digits(F32.read.dot(tail), whole),
+        List.length(&2, Nat, whole), text)
+
+def F32.read.value(x: U32) -> Maybe<&2, F32>:
+  U32{w} = x
+  Some{F32{w}}
+
+def F32.read.signed(neg: Bool, m: Maybe<&2, U32>) -> Maybe<&2, F32>:
+  match m:
+    case None{}:
+      None{}
+    case Some{x}:
+      F32.read.value(U32.or(x, Bool.pick(U32, neg, 2147483648, 0)))
+
+def F32.read.body(signed: Bool & String) -> Maybe<&2, F32>:
+  match signed:
+    case (neg, +s):
+      F32.read.signed(neg, F32.read.decimal(F32.read.digits(s, []), s))
+
+# Leading ASCII whitespace, optional sign, digits with an optional point
+# (at least one digit), optional e/E and signed digits, no suffix. Also
+# accept inf, infinity and nan ignoring case. Round the magnitude once,
+# nearest with ties to even: <= 2^-150 gives zero, >= 2^128 - 2^103 gives
+# infinity. Apply the sign last, preserving -0 and negative underflow.
+def F32.read(s: String) -> Maybe<&2, F32>:
+  F32.read.body(F32.read.sign(String.trim_start(s)))
 
 def Char.quote.at(+x: U32, k: U32, plain: Bool, raw: Bool) -> String:
   match plain raw:
