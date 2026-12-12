@@ -2909,6 +2909,69 @@ def Array.get(-T: Data, a: Array<T>, +i: U32) -> Array<T> & T:
 def Array.get_unchecked(-T: Data, a: Array<T>, +i: U32) -> Array<T> & T:
   Array.get(T, a, i)
 
+# A binary slice, four little-endian bytes to the word. The count excludes
+# both the unused high bytes of the last word and any spare words.
+type Bytes is Type:
+  Bytes{count: U32, words: Array<U32>}
+
+def Bytes.size(bytes: Bytes) -> Bytes & U32:
+  Bytes{+n, words} = bytes
+  (Bytes{n, words}, n)
+
+def Bytes.byte(n: U32, i: U32, block: Array<U32> & U32) ->
+  Bytes & Maybe<&2, U32>:
+  (words, word) = block
+  shift = U32.to_nat(U32.shln(U32.and(i, 3), 3n))
+  (Bytes{n, words}, Some{U32.and(U32.shrn(word, shift), 255)})
+
+def Bytes.at(n: U32, +i: U32, words: Array<U32>, inside: Bool) ->
+  Bytes & Maybe<&2, U32>:
+  match inside:
+    case False{}: (Bytes{n, words}, None{})
+    case True{}: Bytes.byte(n, i, Array.get(U32, words, U32.shrn(i, 2n)))
+
+# Unlike Array.get, an index past the end does not wrap.
+def Bytes.get_sized(+n: U32, +i: U32, sized: Array<U32> & U32) ->
+  Bytes & Maybe<&2, U32>:
+  (words, capacity) = sized
+  Bytes.at(n, i, words, U32.is_lt(i, n) && U32.is_lt(U32.shrn(i, 2n), capacity))
+
+def Bytes.get(bytes: Bytes, +i: U32) -> Bytes & Maybe<&2, U32>:
+  Bytes{n, words} = bytes
+  Bytes.get_sized(n, i, Array.size(U32, words))
+
+def Bytes.read_result(
+  r: File & (Array<U32> & Result<&1, &1, U32 & String, U32>)
+) -> File & Result<&1, &1, U32 & String, Bytes>:
+  (file, (words, result)) = r
+  match result:
+    case Fail{error}: (file, Fail{error})
+    case Done{count}: (file, Done{Bytes{count, words}})
+
+# Allocate for at most max bytes, not a cons cell per byte. For repeated
+# reads into the same allocation use File.read_packed_at directly.
+def Bytes.read_at(file: File, offset: U32, max: U32) ->
+  IO(File & Result<&1, &1, U32 & String, Bytes>):
+  +n = U32.min(max, 2147483647)
+  depth = Nat.sub(U32.log2(U32.sub(U32.max(n, 1), 1)), 1n)
+  do IO<(File & Result<&1, &1, U32 & String, Bytes>)>:
+    r : File & (Array<U32> & Result<&1, &1, U32 & String, U32>) <-
+      File.read_packed_at(file, offset, n, Array.new(U32, depth, 0))
+    return Bytes.read_result(r)
+
+def Bytes.written(n: U32, r: File & (Array<U32> & Result<&1, &1, U32 & String, U32>)) ->
+  File & (Bytes & Result<&1, &1, U32 & String, U32>):
+  (file, (words, result)) = r
+  (file, (Bytes{n, words}, result))
+
+def Bytes.write_at(file: File, offset: U32, bytes: Bytes) ->
+  IO(File & (Bytes & Result<&1, &1, U32 & String, U32>)):
+  Bytes{+n, words} = bytes
+  do IO<(File & (Bytes & Result<&1, &1, U32 & String, U32>))>:
+    r : File & (Array<U32> & Result<&1, &1, U32 & String, U32>) <-
+      File.write_packed_at(file, offset, n, words)
+    return Bytes.written(n, r)
+
 def Array.to_list.go(~T: Type, a: Array<T>, acc: List<T>) -> List<T>:
   match a:
     case ALeaf{x}:
