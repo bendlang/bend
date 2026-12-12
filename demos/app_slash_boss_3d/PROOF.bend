@@ -165,6 +165,8 @@ def quits_anywhere(pre, e, post, g, h):
       quits_anywhere(rest, e, post, g, h)
     case Focus{on} <> rest:
       quits_anywhere(rest, e, post, g, h)
+    case Resize{w, hgt} <> rest:
+      quits_anywhere(rest, e, post, g, h)
     case Close{} <> rest:
       {==}
 
@@ -218,6 +220,8 @@ def Laws.calm_keeps(es, g, e):
     case Scroll{x, y, dx, dy} <> rest:
       Laws.calm_keeps(rest, g, e)
     case Focus{on} <> rest:
+      Laws.calm_keeps(rest, g, e)
+    case Resize{w, h} <> rest:
       Laws.calm_keeps(rest, g, e)
     case Close{} <> rest:
       match e:

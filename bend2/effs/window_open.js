@@ -15,3 +15,4 @@ function window_open(title, width, height) {
 }
 
 io_eff(CID(Window.open), window_open);
+io_eff(CID(Window.open_resizable), window_open);

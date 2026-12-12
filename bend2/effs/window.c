@@ -211,6 +211,7 @@ typedef struct {
   bool     full_wait;
 #endif
   XImage*  img;
+  bool     resizable;
   u32      width;
   u32      height;
   WinQueue q;
@@ -237,13 +238,24 @@ static void window_warp(BendWin* win, int x, int y, bool reset) {
   XWarpPointer(win->dpy, None, win->win, 0, 0, 0, 0, x, y);
 }
 
+static XImage* window_image(Display* dpy, u32 w, u32 h) {
+  int scr = DefaultScreen(dpy);
+  XImage* img = XCreateImage(dpy, DefaultVisual(dpy, scr), DefaultDepth(dpy, scr),
+    ZPixmap, 0, io_mem(calloc(w * h, 4)), w, h, 32, w * 4);
+  img->byte_order = LSBFirst;
+  return img;
+}
+
 static void window_limits(BendWin* win, bool on) {
   u32 w = win->img->width, h = win->img->height;
   XSizeHints hints = { .flags = PMinSize | PMaxSize, .min_width = w,
     .min_height = h, .max_width = w, .max_height = h };
-  if (on) {
-    hints.flags = PMinSize;
+  if (win->resizable || on) {
     hints.min_width = hints.min_height = 1;
+    hints.max_width = hints.max_height = 16384;
+    if (on) {
+      hints.flags = PMinSize;
+    }
   }
   XSetWMNormalHints(win->dpy, win->win, &hints);
 }
@@ -326,6 +338,15 @@ static void window_viewport(BendWin* win) {
   }
 }
 
+static void window_drop_surface(BendWin* win) {
+  if (win->source) {
+    window_render.destroy(win->dpy, win->source);
+    window_render.destroy(win->dpy, win->target);
+    XFreePixmap(win->dpy, win->pix);
+    win->source = 0;
+  }
+}
+
 static bool window_surface(BendWin* win) {
   if (win->source) {
     return true;
@@ -381,7 +402,7 @@ static inline void window_x_title(Display* dpy, Window w, const char* text,
 
 #endif
 
-#ifdef CID(Window.open)
+#if defined(CID(Window.open)) || defined(CID(Window.open_resizable))
 
 #if defined(__OBJC__) || defined(__linux__)
 
@@ -548,6 +569,8 @@ static inline void window_focus(WinQueue* q, bool on) {
   BOOL           eraser;
   CGSize         draw_size;
   CGSize         points;
+  BOOL           resizable;
+  BOOL           scaled;
 #ifdef CID(Window.fullscreen)
   NSUInteger     full_style;
   NSUInteger     full_behavior;
@@ -564,6 +587,37 @@ static inline void window_focus(WinQueue* q, bool on) {
 @end
 
 @implementation BendView
+
+- (void)updateDrawable {
+  u32 s = scaled ? (u32)fmax(1, lround(self.window.backingScaleFactor)) : 1;
+  if (points.width * s > 16384 || points.height * s > 16384) {
+    s = 1;
+  }
+  CGSize size = CGSizeMake(points.width * s, points.height * s);
+  if (!CGSizeEqualToSize(draw_size, size)) {
+    draw_size = size;
+    ((CAMetalLayer*)self.layer).drawableSize = size;
+    if (resizable) {
+      window_push(&q, CID(Resize), size.width, size.height, 0, 0);
+    }
+  }
+}
+
+- (void)windowDidResize:(NSNotification*)note {
+  if (!resizable || (self.window.styleMask & NSWindowStyleMaskFullScreen)) {
+    return;
+  }
+#ifdef CID(Window.fullscreen)
+  if (full_busy) {
+    return;
+  }
+#endif
+  CGSize size = self.bounds.size;
+  if (size.width >= 1 && size.height >= 1 && size.width <= 16384 && size.height <= 16384) {
+    points = CGSizeMake(lround(size.width), lround(size.height));
+    [self updateDrawable];
+  }
+}
 
 - (CALayer*)makeBackingLayer {
   return [CAMetalLayer layer];
@@ -977,8 +1031,8 @@ static inline void window_focus(WinQueue* q, bool on) {
 
 static id<MTLDevice> window_dev;
 
-static u32 window_make(const char* title, u32 w, u32 h, intptr_t* out,
-  const char** why) {
+static u32 window_make(const char* title, u32 w, u32 h, bool resizable,
+  intptr_t* out, const char** why) {
   if (w < 1 || h < 1 || w > 16384 || h > 16384) {
     return EINVAL;
   }
@@ -1002,16 +1056,21 @@ static u32 window_make(const char* title, u32 w, u32 h, intptr_t* out,
     NSWindow* win = [[NSWindow alloc]
       initWithContentRect:NSMakeRect(0, 0, 1, 1)
       styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable
-        | NSWindowStyleMaskMiniaturizable
+        | NSWindowStyleMaskMiniaturizable | (resizable ? NSWindowStyleMaskResizable : 0)
       backing:NSBackingStoreBuffered defer:NO];
     win.releasedWhenClosed = NO;
     win.acceptsMouseMovedEvents = YES;
     win.title = [NSString stringWithUTF8String:title];
+    if (resizable) {
+      win.contentMinSize = NSMakeSize(1, 1);
+      win.contentMaxSize = NSMakeSize(16384, 16384);
+    }
     [win setContentSize:NSMakeSize(w, h)];
     BendView* view = [[BendView alloc] initWithFrame:win.contentLayoutRect];
     view->flags = NSEvent.modifierFlags;
     view->draw_size = CGSizeMake(w, h);
     view->points = CGSizeMake(w, h);
+    view->resizable = resizable;
 #ifdef CID(Window.fullscreen)
     view->full_style = win.styleMask;
     view->full_behavior = win.collectionBehavior;
@@ -1141,8 +1200,8 @@ static int window_xi(Display* dpy, Window w) {
   return op;
 }
 
-static u32 window_make(const char* title, u32 w, u32 h, intptr_t* out,
-  const char** why) {
+static u32 window_make(const char* title, u32 w, u32 h, bool resizable,
+  intptr_t* out, const char** why) {
   if (w < 1 || h < 1 || w > 16384 || h > 16384) {
     return EINVAL;
   }
@@ -1177,9 +1236,8 @@ static u32 window_make(const char* title, u32 w, u32 h, intptr_t* out,
   win->full_supported = window_has_value(dpy, DefaultRootWindow(dpy), have,
     XA_ATOM, win->full) && window_renderer(dpy);
 #endif
-  win->img = XCreateImage(dpy, DefaultVisual(dpy, scr), DefaultDepth(dpy, scr),
-    ZPixmap, 0, io_mem(calloc(w * h, 4)), w, h, 32, w * 4);
-  win->img->byte_order = LSBFirst;
+  win->resizable = resizable;
+  win->img = window_image(dpy, w, h);
   window_limits(win, false);
 #ifdef CID(Window.fullscreen)
   window_viewport(win);
@@ -1192,6 +1250,8 @@ static u32 window_make(const char* title, u32 w, u32 h, intptr_t* out,
       | PointerMotionMask | LeaveWindowMask)
 #ifdef CID(Window.fullscreen)
     | PropertyChangeMask | StructureNotifyMask
+#else
+    | (resizable ? StructureNotifyMask : 0)
 #endif
     );
   XMapRaised(dpy, win->win);
@@ -1202,21 +1262,21 @@ static u32 window_make(const char* title, u32 w, u32 h, intptr_t* out,
 
 #else
 
-static u32 window_make(const char* title, u32 w, u32 h, intptr_t* out,
-  const char** why) {
+static u32 window_make(const char* title, u32 w, u32 h, bool resizable,
+  intptr_t* out, const char** why) {
   *why = "Window.open: no display (build a native binary with bend <file> -o <out> and run it from a desktop session)";
   return ENOTSUP;
 }
 
 #endif
 
-Term window_open_run(Env e, Term* f, IoWork* w) {
+static Term window_open(Env e, Term* f, bool resizable) {
   uint64_t n = 0;
   char* title = io_cstr(e, f[0], &n);
   intptr_t out;
   const char* why = NULL;
   u32 q = io_nul(title, n) ? EILSEQ
-    : window_make(title, (u32)f[1], (u32)f[2], &out, &why);
+    : window_make(title, (u32)f[1], (u32)f[2], resizable, &out, &why);
   free(title);
   if (q != 0) {
     return io_fail(e, q, why);
@@ -1224,9 +1284,25 @@ Term window_open_run(Env e, Term* f, IoWork* w) {
   return io_done(e, io_hand(out));
 }
 
+#ifdef CID(Window.open)
+Term window_open_run(Env e, Term* f, IoWork* w) {
+  return window_open(e, f, false);
+}
+
 static void __attribute__((constructor)) window_open_use(void) {
   io_eff(CID(Window.open), window_open_run);
 }
+#endif
+
+#ifdef CID(Window.open_resizable)
+Term window_open_resizable_run(Env e, Term* f, IoWork* w) {
+  return window_open(e, f, true);
+}
+
+static void __attribute__((constructor)) window_open_resizable_use(void) {
+  io_eff(CID(Window.open_resizable), window_open_resizable_run);
+}
+#endif
 
 #endif
 
@@ -1848,6 +1924,20 @@ static void window_pump(BendWin* win) {
     window_viewport(win);
   }
 #endif
+  // A drag may deliver several sizes before a frame. Allocate only the
+  // final image; fullscreen keeps the logical size and letterboxes it.
+  if (win->resizable && pw && ph && pw <= 16384 && ph <= 16384
+#ifdef CID(Window.fullscreen)
+    && !win->full_now && !win->full_wait
+#endif
+    && (pw != win->img->width || ph != win->img->height)) {
+#ifdef CID(Window.fullscreen)
+    window_drop_surface(win);
+#endif
+    XDestroyImage(win->img);
+    win->img = window_image(win->dpy, pw, ph);
+    window_push(&win->q, CID(Resize), pw, ph, 0, 0);
+  }
   // grabbed, the frame's motion is one look, in the image's units
   if (win->grab && (dx != 0 || dy != 0)) {
     window_look_push(win, dx, dy);
@@ -2091,17 +2181,9 @@ static void __attribute__((constructor)) window_fullscreen_use(void) {
 static u32 window_scale(intptr_t at, bool on) {
   NSWindow* win  = (__bridge NSWindow*)(void*)at;
   BendView* view = (BendView*)win.contentView;
-  CGSize    pt   = view->points;
-  u32       s    = on ? (u32)fmax(1, lround(win.backingScaleFactor)) : 1;
-  if (pt.width * s > 16384 || pt.height * s > 16384) {
-    s = 1;
-  }
-  view->draw_size = CGSizeMake(pt.width * s, pt.height * s);
-  CAMetalLayer* layer = (CAMetalLayer*)view.layer;
-  if (!CGSizeEqualToSize(layer.drawableSize, view->draw_size)) {
-    layer.drawableSize = view->draw_size;
-  }
-  return s;
+  view->scaled = on;
+  [view updateDrawable];
+  return (u32)(view->draw_size.width / view->points.width);
 }
 
 #else
@@ -2221,11 +2303,7 @@ static void window_close(intptr_t at) {
   }
   XDestroyImage(win->img);
 #ifdef CID(Window.fullscreen)
-  if (win->source) {
-    window_render.destroy(win->dpy, win->source);
-    window_render.destroy(win->dpy, win->target);
-    XFreePixmap(win->dpy, win->pix);
-  }
+  window_drop_surface(win);
 #endif
   XCloseDisplay(win->dpy);
   free(win->q.evs);
