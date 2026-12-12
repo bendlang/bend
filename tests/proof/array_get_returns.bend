@@ -1,7 +1,7 @@
 # Array.get hands back the array it was given, for every Data element type,
-# index and tree the type allows (#1934). An array is affine in a proof too, so
-# one induction proves both walks of Array.get, the size and the descent. Then a
-# loop uses the law to keep proving its index in bounds from read to read.
+# index and tree the type allows (#1934). An array is affine in a proof too:
+# rather than copy it, one induction proves both walks of Array.get, the size and
+# the descent. Then a loop uses the law to prove each read's index in bounds.
 import Base
 
 # r hands back a, beside some y.
@@ -32,13 +32,13 @@ def walk_node(
   match z:
     case True{}:
       +h = U32.shr(n)
-      +b = U32.is_lt(i, U32.shr(h))
+      b = U32.is_lt(i, U32.shr(h))
       open(T, T, xs, Array.get.go(T, xs, h, i, b),
         r => Back(T, T, ANode{xs, ys}, Array.swap.lo(T, ys, r)), fx(h, i, b), y => (y, {==}))
     case False{}:
       +h = U32.shr(n)
       +j = U32.sub(i, h)
-      +b = U32.is_lt(j, U32.shr(h))
+      b = U32.is_lt(j, U32.shr(h))
       open(T, T, ys, Array.get.go(T, ys, h, j, b),
         r => Back(T, T, ANode{xs, ys}, Array.swap.hi(T, xs, r)), fy(h, j, b), y => (y, {==}))
 
@@ -47,7 +47,7 @@ def node(
   px: Size(T, xs) & Walk(T, xs), py: Size(T, ys) & Walk(T, ys)
 ) -> Size(T, ANode{xs, ys}) & Walk(T, ANode{xs, ys}):
   (sx, fx) = px
-  (sy, fy) = py
+  (_, fy) = py
   (open(T, U32, xs, Array.size(T, xs),
     r => Back(T, U32, ANode{xs, ys}, Array.size.node(T, ys, r)), sx, n => (U32.shl(n), {==})),
     n => i => z => walk_node(T, xs, ys, fx, fy, n, i, z))
@@ -61,11 +61,11 @@ def both(-T: Data, a: Array<T>) -> Size(T, a) & Walk(T, a):
       node(T, xs, ys, both(T, xs), both(T, ys))
 
 # Array.get is the size walk, then one descent.
-def get_back(-T: Data, -a: Array<T>, +i: U32, p: Size(T, a) & Walk(T, a)) ->
+def get_back(-T: Data, -a: Array<T>, i: U32, p: Size(T, a) & Walk(T, a)) ->
   {Pair.fst(Array<T>, T, Array.get(T, a, i)) == a : Array<T>}:
   ((+n, e), f) = p
   +j = U32.and(i, U32.sub(n, 1))
-  +z = U32.is_lt(j, U32.shr(n))
+  z = U32.is_lt(j, U32.shr(n))
   %e : {Pair.fst(Array<T>, T, Array.get.at(T, i, _)) == a : Array<T>}
   open(T, T, a, Array.get.go(T, a, n, j, z),
     r => {Pair.fst(Array<T>, T, r) == a : Array<T>}, f(n, j, z), y => {==})
@@ -100,22 +100,23 @@ def bound(-a: Array<U32>, -i: U32, -n: U32, c: {n == cap(a) : U32},
   %c : {U32.is_lt(i, _) == True{} : Bool}
   h
 
-# Adds slots i, i + 1, .. below n, at most k of them, to acc and the last read
-# r. n is the capacity of r's array (c), and b is the test i < n (h).
-def sum(
+# Reads slots i, i + 1, .. below n, at most k of them, after the last read r, as
+# decimal digits after acc, so the order shows. n is the capacity of r's array
+# (c), and b is the test i < n (h).
+def digits(
   k: Nat, +i: U32, +n: U32, acc: U32, b: Bool, r: Array<U32> & U32,
   -c: {n == cap(Pair.fst(Array<U32>, U32, r)) : U32}, -h: {U32.is_lt(i, n) == b : Bool}
 ) -> U32:
   match k b r:
     case 1n+p True{} Tuple{a, x}:
       +j = U32.inc(i)
-      sum(p, j, n, U32.add(acc, x), U32.is_lt(j, n), get_in(a, i, bound(a, i, n, c, h)),
-        cap_get(a, i, n, c), {==})
+      digits(p, j, n, U32.add(U32.mul(acc, 10), x), U32.is_lt(j, n),
+        get_in(a, i, bound(a, i, n, c, h)), cap_get(a, i, n, c), {==})
     case _ _ Tuple{a, x}:
-      U32.add(acc, x)
+      U32.add(U32.mul(acc, 10), x)
 
 def main() -> U32:
-  sum(9n, 0, 4, 0, True{},
-    (ANode{ANode{ALeaf{1}, ALeaf{20}}, ANode{ALeaf{300}, ALeaf{4000}}}, 0), {==}, {==})
+  digits(9n, 0, 4, 0, True{},
+    (ANode{ANode{ALeaf{1}, ALeaf{2}}, ANode{ALeaf{3}, ALeaf{4}}}, 0), {==}, {==})
 
-#|4321
+#|1234
