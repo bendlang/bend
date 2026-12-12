@@ -1041,18 +1041,53 @@ function book_promises(book: Bend.Book): Array<[string, string[]]> {
 
 // term_refs adds to out the names a term (a span skipped) refers to.
 function term_refs(t: object, out: Set<string>): void {
-  const seen = new Set([t]);
-  for (const todo = [t]; todo.length > 0;) {
-    const x = todo.pop() as Record<string, unknown>;
-    if ((x.$ === "Ref" || x.$ === "ADT") && typeof x.k === "string") {
-      out.add(x.k);
+  const seen = new Set<object>();
+  const todo: object[] = [];
+  const push = (v: unknown): void => {
+    if (v === null || typeof v !== "object") {
+      return;
     }
-    for (const f in x) {
-      const v = x[f];
-      if (f !== "s" && typeof v === "object" && v !== null && !seen.has(v)) {
-        seen.add(v);
-        todo.push(v);
-      }
+    const term = v as Record<string, unknown>;
+    switch (term.$) {
+      case "Ref":
+        out.add(term.k as string);
+        return;
+      case "Qnt": case "Qua": case "Lit": case "Efq": case "Rfl": case "Hol":
+      case "None": case "Lone": case "Many":
+        return;
+      case "Var":
+        if (term.v === undefined && term.c === undefined) {
+          return;
+        }
+        break;
+    }
+    if (!seen.has(v)) {
+      seen.add(v);
+      todo.push(v);
+    }
+  };
+  push(t);
+  while (todo.length > 0) {
+    const x = todo.pop() as Record<string, unknown>;
+    switch (x.$) {
+      case "Var": push(x.v); push(x.c); break;
+      case "ADT": out.add(x.k as string);
+      case "Ctr":
+        for (const y of x.x as unknown[]) push(y);
+        break;
+      case "App": push(x.f); push(x.x); break;
+      case "Ann": push(x.x); push(x.T); break;
+      case "Mat": push(x.h); push(x.m); break;
+      case "Lam": push(x.f); break;
+      case "All": push(x.A); push(x.B); break;
+      case "Let":
+        for (const y of x.v as unknown[]) push(y);
+        push(x.f);
+        break;
+      default:
+        for (const f in x) {
+          if (f !== "s") push(x[f]);
+        }
     }
   }
 }
