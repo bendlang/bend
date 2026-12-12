@@ -2315,8 +2315,9 @@ function emit_expr(sc: Scope, tm: HTerm, ty0: HTerm | null,
       const m = term_spine(x);
       if (m.k !== null && !cut_call(m)) {
         const r = view(sc, x);
-        if (r && !val_owned(sc.uses.get(r[0])!.val).length) {
-          bind_pop(sc, r[0], null);
+        if (r && !val_owned(r[1]).length) {
+          const b = sc.uses.get(r[0])!;
+          bind_set(sc, r[0], b, b.n - 1);
           return r[1];
         }
         return emit_spin(sc, m);
