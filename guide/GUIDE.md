@@ -408,13 +408,13 @@ wait.
 Base effects import `.js` and `.c` implementations named after the def
 (lowercase, dots to underscores). Only the event loop runs host effects.
 
-Import `./game.bend` with the loader preloaded or use `import Game from
-"./game.mjs"` after `bend game.bend -o game.mjs`. The default export holds
-local non-IO defs. `Nat`, `Bool` and `String` are JS primitives;
-constructors generally use `{$: "Name", field: value}`. Copy arrays
-you must keep: calls can mutate them. For TypeScript, write `game.d.mts`
-yourself. For ordering laws, prove properties of `replay(events, state)`
-over histories. The host still owns event delivery.
+Import `./game.bend` with the loader or `import Game from "./game.mjs"`
+after `bend game.bend -o game.mjs`. Its default export holds local non-IO
+defs. `Nat`, `Bool` and `String` are JS primitives; constructors usually
+look like `{$: "Name", field: value}`. Copy arrays you keep: calls can
+mutate them. [Replay](../demos/proof_replay) proves event ordering laws
+and generates TypeScript declarations from a JS adapter. The host delivers
+events.
 
 ### Monads
 
