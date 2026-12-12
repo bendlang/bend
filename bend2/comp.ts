@@ -3407,6 +3407,7 @@ static u32    CUBE_LOG = 7;
 static u32    bank_lock;
 
 static u32             pool_size;
+static u32             pool_width;
 static u32             pool_row;
 static u32             pool_done;
 static pthread_mutex_t pool_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -4640,39 +4641,36 @@ extern "C" __global__ void window_dev(DEV u64* H, Term root, u32 w, u32 h,
 // Row
 // ===
 
-static u64 io_tick(void) {
-  struct timespec ts;
-  clock_gettime(CLOCK_MONOTONIC, &ts);
-  return ts.tv_sec * 1000000000ull + ts.tv_nsec;
-}
-
-// A row runs what precedes its forks on one thread; with fewer rows than
-// threads, a grow past 1 ms deals its forks over the rows for idle threads.
-static u32 row_grow(Env e, DEV Term* stk, u32 base, u32 stride, u32 want,
-  u32 rows) {
+// With fewer rows than workers, run one head per row and deal down the
+// first column. Even a cheap fork can lead straight to an expensive leaf.
+static void row_grow(Env e, DEV Term* stk, u32 row) {
   u64* H = e.mem;
-  u32 cur = 0;
-  u64 end = rows < pool_size ? io_tick() + 1000000 : ~0ull;
+  if (pool_width == 0) {
+    u32 r = row * CUBE_G;
+    monk_step(e, stk, r, a32_load(ring_put(H, r)), 0, CUBE_G,
+      a32_at(H, H_CURSOR));
+    return;
+  }
+  u32 base = row * CUBE_T;
+  u32 cur  = 0;
   for (;;) {
     u32 put0[CUBE_T];
     u32 has = 0;
     for (u32 i = 0; i < CUBE_T; i += 1) {
-      put0[i] = *ring_put(H, base + i * stride);
-      has += put0[i] != *ring_get(H, base + i * stride);
+      put0[i] = a32_load(ring_put(H, base + i));
+      has += put0[i] != a32_load(ring_get(H, base + i));
     }
-    if (root_done(H) || has >= want) {
-      return cur;
+    if (root_done(H) || has >= pool_width) {
+      return;
     }
-    bool slow = io_tick() > end;
     u32 grew = 0;
     u32 ran  = 0;
     for (u32 i = 0; i < CUBE_T && ran != 2; i += 1) {
-      ran   = monk_step(e, stk, base + i * stride, put0[i], slow ? 0 : base,
-        slow ? CUBE_G : stride, slow ? a32_at(H, H_CURSOR) : &cur);
+      ran = monk_step(e, stk, base + i, put0[i], base, 1, &cur);
       grew += ran == 1;
     }
-    if (grew == 0 || slow) {
-      return cur;
+    if (grew == 0) {
+      return;
     }
   }
 }
@@ -4743,7 +4741,7 @@ static u32 pool_rows(Env e, DEV Term* stk) {
     }
     a32_acq(&pool_row);
     if (c >> 23 & 1) {
-      row_grow(e, stk, r * CUBE_T, 1, CUBE_T, rows);
+      row_grow(e, stk, r);
     } else {
       u32 row = r / step * CUBE_T;
       for (u32 rg = row + r % step; rg < row + CUBE_T; rg += step) {
@@ -5162,11 +5160,10 @@ static void gpu_pass(u64* H) {
 // Cube
 // ====
 
-// The host's column grows only to a LINE of tasks a thread, as every task a
-// grow starts is live at once; pool_step splits the few rows instead. A turn
-// visits only the rows below its bound, which hold every task: a drain deals
-// task g to ring_flip(g), at row g at most, and a grow's cur tasks land in
-// rows 0 to cur - 1. A slow grow deals task g to row g % CUBE_T.
+// A drain deals task g to ring_flip(g), at row g at most. A column grow
+// starts its cursor beyond that bound to leave waiting heads in place.
+// Once rows suffice, split the original growth budget among them, with
+// at least a LINE per row: all tasks a grow starts are live at once.
 
 static void ring_rewind(u64* H, u32 rows) {
   Term keep[RING_LEN];
@@ -5203,17 +5200,21 @@ static void cube_run(u64* H, bool gpu) {
       f = (u32)H[H_FRONT];
     } else {
       u32 rows = f;
-      u32 want = (pool_size - 1) / (CUBE_T / LINE) + 1;
-      if (f < want) {
-        u32 cur = row_grow((Env){ H, ALC[0] }, io_stk, 0, CUBE_G, want, f);
-        rows = cur > f ? cur : f;
-      }
-      for (u32 g = f; g != 0 && f < CUBE;
-        g = turn_take(H)) {
-        rows = g > rows ? g : rows;
+      while (f < CUBE) {
+        u32 seed = rows < pool_size && rows < CUBE_G ? rows : 0;
+        u32 want = f * CUBE_T / rows;
+        pool_width = seed ? 0 : want < LINE ? LINE : want;
+        a32_store(a32_at(H, H_CURSOR), seed);
         pool_turn(true, rows);
+        u32 g = turn_take(H);
+        if (g == seed) {
+          break;
+        }
+        rows = g > rows ? g : rows;
       }
-      pool_turn(false, rows);
+      if (!root_done(H)) {
+        pool_turn(false, rows);
+      }
       f = turn_take(H);
       ring_rewind(H, f > rows ? f : rows);
     }
@@ -5613,6 +5614,13 @@ static Term io_list(Env e, const char* p, u64 n) {
 #define io_done(e, v)   io_box(e, CID(Done), v)
 #define io_res(e, w, v) ((w)->code ? io_fail(e, (w)->code, NULL) \
   : io_done(e, v))
+
+static u64 io_tick(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return ts.tv_sec * 1000000000ull + ts.tv_nsec;
+}
+
 #define io_until(ms)    (io_tick() + (u64)(ms) * 1000000ull)
 #define io_again(w) ((w)->code == EAGAIN \
   && ((w)->time == 0 || io_tick() < (w)->time))
