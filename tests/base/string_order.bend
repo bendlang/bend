@@ -2,8 +2,9 @@
 # order of two equal 50000-char strings is one tail call per char (a
 # non-tail walk overflows the JS lane's stack near 50000), and the
 # order is decided by the first differing char, or by length when one
-# string is the other's prefix, whatever the later chars or lengths;
-# String.eq, is_lt, is_le, is_gt and is_ge read the same walk
+# string is the other's prefix, whatever the later chars or lengths.
+# String.eq has its own walk: on C, a long common prefix must not grow
+# the call stack as eq and eq.go pass the tails back and forth.
 import Base
 
 def rep(n: Nat, +c: Char, acc: String) -> String:
@@ -24,6 +25,9 @@ def show(c: Cmp) -> String:
 
 def ord(a: String, b: String) -> String:
   show(String.order(a, b))
+
+def long_eq(a: String, b: String) -> String:
+  Bool.show(String.eq(rep(50000n, 'a', a), rep(50000n, 'a', b)))
 
 def main() -> IO(Unit):
   do IO<Unit>:
@@ -48,6 +52,9 @@ def main() -> IO(Unit):
     IO.print(ord(rep(50000n, Chr{97}, ""), rep(50000n, Chr{97}, "")))
     IO.print(ord(rep(50000n, Chr{97}, "b"), rep(50000n, Chr{97}, "c")))
     IO.print(ord(rep(50000n, Chr{97}, "b"), rep(50000n, Chr{97}, "")))
+    IO.print(long_eq("", ""))
+    IO.print(long_eq("b", "c"))
+    IO.print(long_eq("b", ""))
 #|EQ
 #|LT
 #|GT
@@ -69,3 +76,6 @@ def main() -> IO(Unit):
 #|EQ
 #|LT
 #|GT
+#|True
+#|False
+#|False
