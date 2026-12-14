@@ -601,7 +601,8 @@ def Window.scale(window: Window, on: Bool) -> IO(Window & U32):
 # The sizes, in points, the user may give the window by its edges and its
 # zoom button: from min_w x min_h to max_w x max_h. Equal ones keep it
 # fixed, as Window.open makes it. A window outside the new limits is
-# brought inside them, from its top left corner. Window.size gives the
+# brought inside them, from its top left corner; one in fullscreen, which
+# takes the screen whatever they say, as it leaves. Window.size gives the
 # image the next frame should have. X11 and the JS lane keep the window
 # as it is.
 def Window.limits(window: Window, min_w: U32, min_h: U32, max_w: U32, max_h: U32) ->
