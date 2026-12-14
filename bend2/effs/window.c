@@ -237,7 +237,7 @@ static void window_warp(BendWin* win, int x, int y, bool reset) {
   XWarpPointer(win->dpy, None, win->win, 0, 0, 0, 0, x, y);
 }
 
-static void window_limits(BendWin* win, bool on) {
+static void window_hints(BendWin* win, bool on) {
   u32 w = win->img->width, h = win->img->height;
   XSizeHints hints = { .flags = PMinSize | PMaxSize, .min_width = w,
     .min_height = h, .max_width = w, .max_height = h };
@@ -548,6 +548,10 @@ static inline void window_focus(WinQueue* q, bool on) {
   BOOL           eraser;
   CGSize         draw_size;
   CGSize         points;
+  u32            per_point;
+  NSSize         least;
+  NSSize         most;
+  BOOL           loose;
 #ifdef CID(Window.fullscreen)
   NSUInteger     full_style;
   NSUInteger     full_behavior;
@@ -580,6 +584,63 @@ static inline void window_focus(WinQueue* q, bool on) {
   [super viewDidChangeBackingProperties];
   ((CAMetalLayer*)self.layer).drawableSize = draw_size;
 }
+
+#ifdef CID(Window.limits)
+// The view's points become the image's, and the image the next frame should
+// have is them times the scale Window.scale answered. The layer takes that
+// size as the next frame shows: one on its way keeps the drawable it drew for.
+- (void)measure {
+  NSSize b = self.bounds.size;
+  points = CGSizeMake(fmax(1, round(b.width)), fmax(1, round(b.height)));
+  draw_size = CGSizeMake(points.width * per_point, points.height * per_point);
+}
+
+// The window takes its limits: the edges, and a green button that zooms
+// (AppKit would have it enter fullscreen, which is Window.fullscreen's to
+// do), when they let it change, and a size inside them, from its top left
+// corner. Fullscreen holds none, since AppKit would keep its content inside
+// the largest: it takes them as it leaves.
+- (void)fit {
+  NSWindow*  win  = self.window;
+  NSUInteger bit  = NSWindowStyleMaskResizable;
+  NSUInteger none = NSWindowCollectionBehaviorFullScreenNone;
+#ifdef CID(Window.fullscreen)
+  full_style    = loose ? full_style | bit : full_style & ~bit;
+  full_behavior = loose ? full_behavior | none : full_behavior & ~none;
+  if (full_busy || (win.styleMask & NSWindowStyleMaskFullScreen)) {
+    return;
+  }
+#endif
+  win.styleMask = loose ? win.styleMask | bit : win.styleMask & ~bit;
+  win.collectionBehavior = loose ? win.collectionBehavior | none
+    : win.collectionBehavior & ~none;
+  win.contentMinSize = least;
+  win.contentMaxSize = most;
+  NSSize now  = self.bounds.size;
+  NSSize want = NSMakeSize(fmin(fmax(now.width, least.width), most.width),
+    fmin(fmax(now.height, least.height), most.height));
+  if (!NSEqualSizes(now, want)) {
+    NSRect old = win.frame;
+    [win setContentSize:want];
+    [win setFrameTopLeftPoint:NSMakePoint(NSMinX(old), NSMaxY(old))];
+  }
+  [self measure];
+}
+
+// A window the user resized. Fullscreen keeps its image's size, letterboxed,
+// so its sizes are not taken: fit takes the window's as it leaves.
+- (void)windowDidResize:(NSNotification*)note {
+  if (self.window.styleMask & NSWindowStyleMaskFullScreen) {
+    return;
+  }
+#ifdef CID(Window.fullscreen)
+  if (full_busy) {
+    return;
+  }
+#endif
+  [self measure];
+}
+#endif
 
 - (BOOL)acceptsFirstResponder {
   return YES;
@@ -867,7 +928,11 @@ static inline void window_focus(WinQueue* q, bool on) {
       full_style = win.styleMask;
       full_behavior = win.collectionBehavior;
       win.styleMask |= NSWindowStyleMaskResizable;
-      win.collectionBehavior |= NSWindowCollectionBehaviorFullScreenPrimary;
+      win.collectionBehavior = (full_behavior
+        & ~NSWindowCollectionBehaviorFullScreenNone)
+        | NSWindowCollectionBehaviorFullScreenPrimary;
+      win.contentMinSize = NSZeroSize;
+      win.contentMaxSize = NSMakeSize(FLT_MAX, FLT_MAX);
     }
     full_busy = YES;
     full_started = NO;
@@ -883,6 +948,9 @@ static inline void window_focus(WinQueue* q, bool on) {
     self.window.styleMask = full_style;
     self.window.collectionBehavior = full_behavior;
     self.layer.contentsGravity = kCAGravityResize;
+#ifdef CID(Window.limits)
+    [self fit];
+#endif
   }
 }
 
@@ -1012,6 +1080,8 @@ static u32 window_make(const char* title, u32 w, u32 h, intptr_t* out,
     view->flags = NSEvent.modifierFlags;
     view->draw_size = CGSizeMake(w, h);
     view->points = CGSizeMake(w, h);
+    view->per_point = 1;
+    view->most = NSMakeSize(FLT_MAX, FLT_MAX);
 #ifdef CID(Window.fullscreen)
     view->full_style = win.styleMask;
     view->full_behavior = win.collectionBehavior;
@@ -1180,7 +1250,7 @@ static u32 window_make(const char* title, u32 w, u32 h, intptr_t* out,
   win->img = XCreateImage(dpy, DefaultVisual(dpy, scr), DefaultDepth(dpy, scr),
     ZPixmap, 0, io_mem(calloc(w * h, 4)), w, h, 32, w * 4);
   win->img->byte_order = LSBFirst;
-  window_limits(win, false);
+  window_hints(win, false);
 #ifdef CID(Window.fullscreen)
   window_viewport(win);
 #endif
@@ -1765,7 +1835,7 @@ static void window_pump(BendWin* win) {
         if (full) {
           window_surface(win);
         }
-        window_limits(win, full || win->full_want);
+        window_hints(win, full || win->full_want);
         window_viewport(win);
       }
     } else if (ev.type == MapNotify || ev.type == UnmapNotify) {
@@ -1844,7 +1914,7 @@ static void window_pump(BendWin* win) {
       win->full);
     win->full_wait = win->full_sent = false;
     win->full_want = win->full_now;
-    window_limits(win, win->full_now);
+    window_hints(win, win->full_now);
     window_viewport(win);
   }
 #endif
@@ -2048,11 +2118,11 @@ static u32 window_fullscreen(intptr_t at, bool on, const char** why) {
   win->full_want = on;
   if (!win->full_sent && win->full_now == on) {
     win->full_wait = false;
-    window_limits(win, on);
+    window_hints(win, on);
     return 0;
   }
   win->full_wait = true;
-  window_limits(win, true);
+  window_hints(win, true);
   window_full_request(win);
   return 0;
 }
@@ -2096,6 +2166,7 @@ static u32 window_scale(intptr_t at, bool on) {
   if (pt.width * s > 16384 || pt.height * s > 16384) {
     s = 1;
   }
+  view->per_point = s;
   view->draw_size = CGSizeMake(pt.width * s, pt.height * s);
   CAMetalLayer* layer = (CAMetalLayer*)view.layer;
   if (!CGSizeEqualToSize(layer.drawableSize, view->draw_size)) {
@@ -2177,6 +2248,164 @@ Term window_grab_run(Env e, Term* f, IoWork* w) {
 
 static void __attribute__((constructor)) window_grab_use(void) {
   io_eff(CID(Window.grab), window_grab_run);
+}
+
+#endif
+
+#ifdef CID(Window.limits)
+
+#ifdef __OBJC__
+
+// Sizes in points. A maximum is held so that the image, at the display's
+// scale, stays within Metal's 16384 a side. Equal limits keep the window
+// fixed, as Window.open makes it.
+static void window_limits(intptr_t at, u32 lw, u32 lh, u32 hw, u32 hh) {
+  NSWindow* win  = (__bridge NSWindow*)(void*)at;
+  BendView* view = (BendView*)win.contentView;
+  CGFloat   top  = 16384 / fmax(1, round(win.backingScaleFactor));
+  CGFloat   aw   = fmax(1, fmin(lw, top)), ah = fmax(1, fmin(lh, top));
+  CGFloat   bw   = fmax(aw, fmin(hw, top)), bh = fmax(ah, fmin(hh, top));
+  view->least = NSMakeSize(aw, ah);
+  view->most  = NSMakeSize(bw, bh);
+  view->loose = aw != bw || ah != bh;
+  [view fit];
+}
+
+#else
+
+// X11's window keeps the size it opened with.
+static void window_limits(intptr_t at, u32 lw, u32 lh, u32 hw, u32 hh) {
+}
+
+#endif
+
+Term window_limits_run(Env e, Term* f, IoWork* w) {
+  window_limits((intptr_t)io_hand_v(f[0]), (u32)f[1], (u32)f[2], (u32)f[3], (u32)f[4]);
+  return f[0];
+}
+
+static void __attribute__((constructor)) window_limits_use(void) {
+  io_eff(CID(Window.limits), window_limits_run);
+}
+
+#endif
+
+#ifdef CID(Window.size)
+
+// The image's size, in its pixels.
+#ifdef __OBJC__
+
+static void window_size(intptr_t at, u32* w, u32* h) {
+  BendView* view = (BendView*)((__bridge NSWindow*)(void*)at).contentView;
+  *w = (u32)view->draw_size.width;
+  *h = (u32)view->draw_size.height;
+}
+
+#elif defined(__linux__)
+
+static void window_size(intptr_t at, u32* w, u32* h) {
+  BendWin* win = (BendWin*)at;
+  *w = win->img->width;
+  *h = win->img->height;
+}
+
+#else
+
+static void window_size(intptr_t at, u32* w, u32* h) {
+  *w = 0;
+  *h = 0;
+}
+
+#endif
+
+Term window_size_run(Env e, Term* f, IoWork* w) {
+  u32 iw, ih;
+  window_size((intptr_t)io_hand_v(f[0]), &iw, &ih);
+  return io_tup(e, f[0], io_tup(e, (Term)iw, (Term)ih));
+}
+
+static void __attribute__((constructor)) window_size_use(void) {
+  io_eff(CID(Window.size), window_size_run);
+}
+
+#endif
+
+#ifdef CID(Window.zoom)
+
+#ifdef __OBJC__
+
+// The title bar's double click, as the system's settings say: Maximize
+// (the default) and Fill zoom, the second time back to the size before;
+// Minimize minimizes; None does nothing. Fill has no public call of its
+// own, so it zooms as Maximize does. A fixed window has no zoom, and one
+// in fullscreen, or on its way in or out, is left as it is.
+static void window_zoom(intptr_t at) {
+  NSWindow*       win  = (__bridge NSWindow*)(void*)at;
+  BendView*       view = (BendView*)win.contentView;
+  NSUserDefaults* def  = NSUserDefaults.standardUserDefaults;
+  NSString*       act  = [def stringForKey:@"AppleActionOnDoubleClick"];
+  if (act == nil) {
+    act = [def boolForKey:@"AppleMiniaturizeOnDoubleClick"] ? @"Minimize" : @"Maximize";
+  }
+  if (win.styleMask & NSWindowStyleMaskFullScreen) {
+    return;
+  }
+#ifdef CID(Window.fullscreen)
+  if (view->full_busy) {
+    return;
+  }
+#endif
+  if ([act isEqualToString:@"Minimize"]) {
+    [win miniaturize:nil];
+  } else if (([act isEqualToString:@"Maximize"] || [act isEqualToString:@"Fill"])
+    && view->loose) {
+    [win zoom:nil];
+  }
+}
+
+#else
+
+// X11 leaves the title bar to the window manager.
+static void window_zoom(intptr_t at) {
+}
+
+#endif
+
+Term window_zoom_run(Env e, Term* f, IoWork* w) {
+  window_zoom((intptr_t)io_hand_v(f[0]));
+  return f[0];
+}
+
+static void __attribute__((constructor)) window_zoom_use(void) {
+  io_eff(CID(Window.zoom), window_zoom_run);
+}
+
+#endif
+
+#ifdef CID(Window.click_time)
+
+#ifdef __OBJC__
+
+// The system's double click: the most ms from a press to the next.
+static u32 window_click_time(void) {
+  return (u32)lround(NSEvent.doubleClickInterval * 1000);
+}
+
+#else
+
+// GTK's default; X11 itself sets none.
+static u32 window_click_time(void) {
+  return 400;
+}
+
+#endif
+
+Term window_click_time_run(Env e, Term* f, IoWork* w) {
+  return io_tup(e, f[0], (Term)window_click_time());
+}
+
+static void __attribute__((constructor)) window_click_time_use(void) {
+  io_eff(CID(Window.click_time), window_click_time_run);
 }
 
 #endif

@@ -598,6 +598,41 @@ def Window.scale(window: Window, on: Bool) -> IO(Window & U32):
   import "./effs/window.c"
   import "./effs/window_scale.js"
 
+# The sizes, in points, the user may give the window by its edges and its
+# zoom button: from min_w x min_h to max_w x max_h. Equal ones keep it
+# fixed, as Window.open makes it. A window outside the new limits is
+# brought inside them, from its top left corner; one in fullscreen, which
+# takes the screen whatever they say, as it leaves. Window.size gives the
+# image the next frame should have. X11 and the JS lane keep the window
+# as it is.
+def Window.limits(window: Window, min_w: U32, min_h: U32, max_w: U32, max_h: U32) ->
+  IO(Window):
+  import "./effs/window.c"
+  import "./effs/window_limits.js"
+
+# The size, in its pixels, of the image the window shows: its points times
+# Window.scale's answer. A program that lets the window change asks every
+# frame and draws the next image at this size; until it does, the last
+# image is stretched to the window. Fullscreen keeps the size it had.
+def Window.size(window: Window) -> IO(Window & U32 & U32):
+  import "./effs/window.c"
+  import "./effs/window_size.js"
+
+# What a double click on the title bar does, for a program that draws its
+# own bar: as the system's settings say, the window zooms (and the next
+# time goes back), minimizes, or stays. Zoom needs a window Window.limits
+# lets change. X11 and the JS lane do nothing.
+def Window.zoom(window: Window) -> IO(Window):
+  import "./effs/window.c"
+  import "./effs/window_zoom.js"
+
+# The system's double click: the most ms from one press to the next for
+# the two to count as one. X11, which sets none, answers 400, GTK's
+# default, and the JS lane 500.
+def Window.click_time(window: Window) -> IO(Window & U32):
+  import "./effs/window.c"
+  import "./effs/window_click_time.js"
+
 def Window.close(window: Window) -> IO(Unit):
   import "./effs/window.c"
   import "./effs/window_close.js"
