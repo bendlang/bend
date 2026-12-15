@@ -18,10 +18,10 @@ static bool io_zone_named(const char* s) {
 }
 
 // The name a zone file's path gives: what follows the last zoneinfo folder
-// of the file the path leads to, links followed (/etc/localtime is a link
-// to its zone's file) and spelled as the folder spells it. NULL when the
-// path leads to no zone file ("TZif" opens one), or to one outside a
-// zoneinfo folder.
+// (macOS may keep it as zoneinfo.default) of the file the path leads to,
+// links followed (/etc/localtime is a link to its zone's file) and spelled
+// as the folder spells it. NULL when the path leads to no zone file ("TZif"
+// opens one), or to one outside a zoneinfo folder.
 static const char* io_zone_path(const char* path, char* buf) {
   char  magic[4] = { 0 };
   FILE* file     = realpath(path, buf) != NULL ? fopen(buf, "rb") : NULL;
@@ -33,8 +33,10 @@ static const char* io_zone_path(const char* path, char* buf) {
   }
   const char* s = NULL;
   if (memcmp(magic, "TZif", 4) == 0) {
-    for (const char* z = buf; (z = strstr(z, "/zoneinfo/")) != NULL; z += 1) {
-      s = z + 10;
+    for (const char* z = buf; (z = strstr(z, "/zoneinfo")) != NULL; z += 1) {
+      const char* end = z + 9;
+      end += *end == '.' ? strcspn(end, "/") : 0;
+      s    = *end == '/' ? end + 1 : s;
     }
   }
   return s != NULL && io_zone_named(s) ? s : NULL;
@@ -68,9 +70,11 @@ Term io_zone_run(Env e, Term* f, IoWork* w) {
   }
   if (got == NULL && *tz == '/') {
     got = io_zone_path(tz, buf);
-  } else if (got == NULL && io_zone_named(tz) && snprintf(full, sizeof full,
-    "%s/%s", dir != NULL ? dir : "/usr/share/zoneinfo", tz) < (int)sizeof full) {
-    got = io_zone_path(full, buf);
+  } else if (got == NULL && io_zone_named(tz)) {
+    dir = dir != NULL ? dir : "/usr/share/zoneinfo";
+    if (snprintf(full, sizeof full, "%s/%s", dir, tz) < (int)sizeof full) {
+      got = io_zone_path(full, buf);
+    }
   }
   return got == NULL ? io_fail(e, ENOENT, NULL)
     : io_done(e, io_str(e, got, strlen(got)));

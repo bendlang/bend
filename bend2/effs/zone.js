@@ -23,8 +23,8 @@ function io_zone_path(fs, path) {
       fs.closeSync(file);
     }
   }
-  const z    = real.lastIndexOf("/zoneinfo/");
-  const name = z < 0 ? "" : real.slice(z + 10);
+  // the last zoneinfo folder (macOS may keep it as zoneinfo.default)
+  const name = /^.*\/zoneinfo(?:\.[^\/]*)?\/(.+)$/.exec(real)?.[1] ?? "";
   return magic.toString("latin1") === "TZif" && io_zone_named(name)
     ? name : null;
 }
@@ -36,8 +36,10 @@ function io_zone_now() {
   }
   const fs  = require("fs");
   const dir = process.env.TZDIR ?? "/usr/share/zoneinfo";
-  // Bun reads an empty TZ as undefined, and lists it only when it is set.
-  let tz  = Object.keys(process.env).includes("TZ") ? process.env.TZ ?? "" : null;
+  // Bun reads an empty TZ it inherited as undefined, as an unset one, but
+  // lists it among the environment's keys.
+  const set = Object.keys(process.env).includes("TZ");
+  let tz    = process.env.TZ ?? (set ? "" : null);
   let got = null;
   if (tz !== null && tz.startsWith(":")) {
     tz = tz.slice(1);
