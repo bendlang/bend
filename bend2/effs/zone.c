@@ -2,6 +2,7 @@
 // ==
 
 #include <limits.h>
+#include <sys/stat.h>
 
 // A zone's name: parts of letters, digits, "_", "-" and "+", with one "/"
 // between them. A rule such as "<-03>3" is not one.
@@ -20,26 +21,34 @@ static bool io_zone_named(const char* s) {
 // The name a zone file's path gives: what follows the last zoneinfo folder
 // (macOS may keep it as zoneinfo.default) of the file the path leads to,
 // links followed (/etc/localtime is a link to its zone's file) and spelled
-// as the folder spells it. NULL when the path leads to no zone file ("TZif"
-// opens one), or to one outside a zoneinfo folder.
+// as the folder spells it. NULL unless that file is the one the system's
+// zone folder holds under the name, and a zone's ("TZif" opens one).
 static const char* io_zone_path(const char* path, char* buf) {
-  char  magic[4] = { 0 };
-  FILE* file     = realpath(path, buf) != NULL ? fopen(buf, "rb") : NULL;
+  char        full[PATH_MAX], real[PATH_MAX], magic[4] = { 0 };
+  struct stat st;
+  const char* s = NULL;
+  if (realpath(path, buf) == NULL) {
+    return NULL;
+  }
+  for (const char* z = buf; (z = strstr(z, "/zoneinfo")) != NULL; z += 1) {
+    const char* end = z + 9;
+    end += *end == '.' ? strcspn(end, "/") : 0;
+    s    = *end == '/' ? end + 1 : s;
+  }
+  if (s == NULL || !io_zone_named(s) || snprintf(full, sizeof full,
+    "/usr/share/zoneinfo/%s", s) >= (int)sizeof full
+    || realpath(full, real) == NULL || strcmp(real, buf) != 0
+    || stat(buf, &st) != 0 || !S_ISREG(st.st_mode)) {
+    return NULL;
+  }
+  FILE* file = fopen(buf, "rb");
   if (file != NULL) {
     if (fread(magic, 1, 4, file) != 4) {
       magic[0] = '\0';
     }
     fclose(file);
   }
-  const char* s = NULL;
-  if (memcmp(magic, "TZif", 4) == 0) {
-    for (const char* z = buf; (z = strstr(z, "/zoneinfo")) != NULL; z += 1) {
-      const char* end = z + 9;
-      end += *end == '.' ? strcspn(end, "/") : 0;
-      s    = *end == '/' ? end + 1 : s;
-    }
-  }
-  return s != NULL && io_zone_named(s) ? s : NULL;
+  return memcmp(magic, "TZif", 4) == 0 ? s : NULL;
 }
 
 static bool io_zone_same(const char* a, const char* b) {

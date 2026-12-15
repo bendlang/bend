@@ -10,12 +10,19 @@ function io_zone_named(s) {
 
 // realpathSync.native spells the path as the folder does, as realpath(3).
 function io_zone_path(fs, path) {
-  let real, file;
   const magic = Buffer.alloc(4);
+  let file;
   try {
-    real = fs.realpathSync.native(path);
+    const real = fs.realpathSync.native(path);
+    // the last zoneinfo folder (macOS may keep it as zoneinfo.default)
+    const name = /^.*\/zoneinfo(?:\.[^\/]*)?\/(.+)$/.exec(real)?.[1] ?? "";
+    if (!io_zone_named(name) || !fs.statSync(real).isFile()
+      || fs.realpathSync.native("/usr/share/zoneinfo/" + name) !== real) {
+      return null;
+    }
     file = fs.openSync(real, "r");
     fs.readSync(file, magic, 0, 4, 0);
+    return magic.toString("latin1") === "TZif" ? name : null;
   } catch (_) {
     return null;
   } finally {
@@ -23,10 +30,6 @@ function io_zone_path(fs, path) {
       fs.closeSync(file);
     }
   }
-  // the last zoneinfo folder (macOS may keep it as zoneinfo.default)
-  const name = /^.*\/zoneinfo(?:\.[^\/]*)?\/(.+)$/.exec(real)?.[1] ?? "";
-  return magic.toString("latin1") === "TZif" && io_zone_named(name)
-    ? name : null;
 }
 
 // /etc/timezone is believed only while its zone's file is the same as the
