@@ -149,6 +149,9 @@ law Window:
 law Audio:
   Type
 
+law Mic:
+  Type
+
 # A channel is Data: the computations it links each hold a copy.
 law Chan:
   for -A: Type
@@ -214,6 +217,16 @@ def IO.print_err(text: String) -> IO(Unit):
 def IO.get_env(name: String) -> IO(Result<&1, &1, U32 & String, String>):
   import "./effs/get_env.c"
   import "./effs/get_env.js"
+
+# The computer's time zone by its name in the tz database ("America/Sao_Paulo"):
+# TZ when it is set (a name, or the path of a zone's file), the system's own
+# otherwise, spelled as the system's zone folder spells it. Fail (ENOENT)
+# when there is no name to give: TZ is empty, holds a rule ("<-03>3", "UTC0")
+# or a zone the system does not hold, or the system does not say. In a
+# browser, the name is the one Intl gives.
+def IO.zone() -> IO(Result<&1, &1, U32 & String, String>):
+  import "./effs/zone.c"
+  import "./effs/zone.js"
 
 # The command line, less the runtime's own options: the program as invoked
 # (the binary, the JS file or the .bend file), then its arguments.
@@ -571,6 +584,13 @@ def Window.set_title(window: Window, title: String) -> IO(Window):
   import "./effs/window.c"
   import "./effs/window_set_title.js"
 
+# The text becomes the clipboard's one content. Fail with ENOTSUP on X11
+# and in the JS lane, which do not write it.
+def Window.copy(window: Window, text: String) ->
+  IO(Window & Result<&1, &1, U32 & String, Unit>):
+  import "./effs/window.c"
+  import "./effs/window_copy.js"
+
 # While grabbed, the cursor is hidden and held, and the mouse's motion
 # comes as Look deltas instead of Move; losing focus releases it.
 def Window.grab(window: Window, on: Bool) -> IO(Window):
@@ -656,6 +676,26 @@ def Audio.write(audio: Audio, samples: List<&2, F32>) -> IO(Audio & U32):
 def Audio.close(audio: Audio) -> IO(Unit):
   import "./effs/audio.c"
   import "./effs/audio_close.js"
+
+# The default microphone, heard at rate samples a second on one channel (the
+# system converts from the device's own). A rate outside 8000 to 192000
+# fails with EINVAL, no input device with ENODEV, and on macOS a microphone
+# the user has refused this program with EACCES; the first open asks, and
+# waits for the answer. The JS lane opens a microphone that hears nothing.
+def Mic.open(rate: U32) -> IO(Result<&1, &1, U32 & String, Mic>):
+  import "./effs/mic.c"
+  import "./effs/mic_open.js"
+
+# The samples heard since the last read, oldest first, each from -1.0 to
+# 1.0. The microphone keeps 65536 of them; past that, what it hears is
+# dropped until a read makes room.
+def Mic.read(mic: Mic) -> IO(Mic & List<&2, F32>):
+  import "./effs/mic.c"
+  import "./effs/mic_read.js"
+
+def Mic.close(mic: Mic) -> IO(Unit):
+  import "./effs/mic.c"
+  import "./effs/mic_close.js"
 
 # Equal
 # -----

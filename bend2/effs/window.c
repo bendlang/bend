@@ -2086,6 +2086,50 @@ static void __attribute__((constructor)) window_set_title_use(void) {
 
 #endif
 
+#ifdef CID(Window.copy)
+
+#ifdef __OBJC__
+
+// The general pasteboard is cleared and given the text as its string.
+static u32 window_copy(const char* text, u64 n, const char** why) {
+  @autoreleasepool {
+    NSString* s = [[NSString alloc] initWithBytes:text length:n
+      encoding:NSUTF8StringEncoding];
+    NSPasteboard* board = NSPasteboard.generalPasteboard;
+    [board clearContents];
+    if (s == nil || ![board setString:s forType:NSPasteboardTypeString]) {
+      *why = "Window.copy: the clipboard did not take the text";
+      return EIO;
+    }
+    return 0;
+  }
+}
+
+#else
+
+static u32 window_copy(const char* text, u64 n, const char** why) {
+  *why = "Window.copy: only the Mac's window writes the clipboard";
+  return ENOTSUP;
+}
+
+#endif
+
+Term window_copy_run(Env e, Term* f, IoWork* w) {
+  u64   n    = 0;
+  char* text = io_cstr(e, f[1], &n);
+  const char* why = NULL;
+  u32 q = window_copy(text, n, &why);
+  free(text);
+  return io_tup(e, f[0], q ? io_fail(e, q, why)
+    : io_done(e, term_pak(CID(Unit), 0)));
+}
+
+static void __attribute__((constructor)) window_copy_use(void) {
+  io_eff(CID(Window.copy), window_copy_run);
+}
+
+#endif
+
 #ifdef CID(Window.fullscreen)
 
 #ifdef __OBJC__
