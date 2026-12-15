@@ -689,24 +689,26 @@ static const u64 WIN_MOD_BITS[8] = { 0x8, 0x10, 0x2, 0x4, 0x1, 0x2000, 0x20,
 // A key with Command comes with the modifiers its flags hold: one that no
 // flagsChanged announced (another program sent the key, or the modifier
 // went down before the window had the keys) goes down before the key and
-// up after it. A key the program already has down is repeating, and comes
-// alone, as a held key's repeats do.
+// up after it, as its right key when the flags hold only that one's bit.
+// A repeat of a key the program has down comes alone, as a held key's
+// repeats do.
 - (void)keyDown:(NSEvent*)ev {
-  if (ev.modifierFlags & NSEventModifierFlagCommand) {
-    u32 tell = 0;
-    for (u32 i = 0; i < 8 && ![self held:[self code:ev]]; i += 2) {
-      if ((ev.modifierFlags & WIN_MODS[i / 2])
-        && ![self held:65536 + WIN_MOD_KEYS[i]]
+  u64 now = ev.modifierFlags;
+  if (now & NSEventModifierFlagCommand) {
+    u32  told[4], n = 0;
+    bool again = ev.isARepeat && [self held:[self code:ev]];
+    for (u32 i = 0; i < 8 && !again; i += 2) {
+      if ((now & WIN_MODS[i / 2]) && ![self held:65536 + WIN_MOD_KEYS[i]]
         && ![self held:65536 + WIN_MOD_KEYS[i + 1]]) {
-        tell |= 1u << i;
-        window_push(&q, CID(Key), 65536 + WIN_MOD_KEYS[i], true, 0, 0);
+        bool right = (now & (WIN_MOD_BITS[i] | WIN_MOD_BITS[i + 1]))
+          == WIN_MOD_BITS[i + 1];
+        told[n++] = 65536 + WIN_MOD_KEYS[i + right];
+        window_push(&q, CID(Key), told[n - 1], true, 0, 0);
       }
     }
     [self key:ev down:YES];
-    for (u32 i = 8; i > 0; i -= 2) {
-      if (tell >> (i - 2) & 1) {
-        window_push(&q, CID(Key), 65536 + WIN_MOD_KEYS[i - 2], false, 0, 0);
-      }
+    while (n > 0) {
+      window_push(&q, CID(Key), told[--n], false, 0, 0);
     }
     return;
   }
@@ -806,9 +808,11 @@ static const u64 WIN_MOD_BITS[8] = { 0x8, 0x10, 0x2, 0x4, 0x1, 0x2000, 0x20,
 // device's, which tells the left key from the right, when the event has
 // one for the modifier (a keyboard's does). An event another program made
 // may have only the modifier's bit, which either key holds: then a key
-// the program has down is going up. No flags are kept from one event to
-// the next: a modifier pressed or let go while another window had the keys
-// would leave them stale, and its next press would read as a release.
+// the program has down is going up (and with both keys held before the
+// window had the keys, the first let go reads as pressed: such an event
+// cannot say which). No flags are kept from one event to the next: a
+// modifier pressed or let go while another window had the keys would leave
+// them stale, and its next press would read as a release.
 - (void)flagsChanged:(NSEvent*)ev {
   u64  now  = ev.modifierFlags;
   bool down = (now & (ev.keyCode == 57 ? NSEventModifierFlagCapsLock
@@ -2539,7 +2543,7 @@ static void window_close(intptr_t at) {
       NSEvent* ev = [NSApp nextEventMatchingMask:NSEventMaskAny
         untilDate:NSDate.distantPast inMode:NSDefaultRunLoopMode dequeue:YES];
       if (ev != nil) {
-        [NSApp sendEvent:ev];
+        window_send(ev);
       } else {
         CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, true);
       }

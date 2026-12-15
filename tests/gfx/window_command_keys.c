@@ -68,6 +68,13 @@ Term feed_run(Env e, Term* f, IoWork* w) {
       NSEventModifierFlagCommand));
     return io_tup(e, f[0], (Term)1);
   }
+  if (step == 8) {
+    window_send(command_key(win, NSEventTypeKeyDown, @"v", 9,
+      NSEventModifierFlagCommand | 0x110));
+    window_send(command_key(win, NSEventTypeKeyUp, @"v", 9,
+      NSEventModifierFlagCommand | 0x110));
+    return io_tup(e, f[0], (Term)1);
+  }
   if (step == 7) {
     u64 both = NSEventModifierFlagCommand | NSEventModifierFlagShift;
     window_send(command_key(win, NSEventTypeKeyDown, @"Z", 6, both));

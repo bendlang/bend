@@ -14,7 +14,9 @@
 #   one let go first comes up;
 # - a w with Command whose first event here is a repeat still comes between
 #   Command's down and up;
-# - a z with Command and Shift only in its flags comes between both.
+# - a z with Command and Shift only in its flags comes between both;
+# - a v with the right Command's bit in its flags comes between that key's
+#   down and up.
 # X11 and a machine with no display print True for each.
 import Base
 
@@ -55,8 +57,10 @@ def want(mac: U32, step: U32) -> String:
       "65592+ 65596+ 65596- 65592- "
     case _ 6:
       "65591+ 119+ 65591- 119- "
-    case _ _:
+    case _ 7:
       "65591+ 65592+ 122+ 65592- 65591- 122- "
+    case _ _:
+      "65590+ 118+ 65590- 118- "
 
 def seen(
   f: Window & Image & List<Event>, got: String,
@@ -94,10 +98,12 @@ def opened(result: Result<&1, &1, U32 & String, Window>) -> IO(Unit):
     case Done{window}:
       watch(8n, window, "", w => got => try(w, 0, w0 => try(w0, 1, w1 =>
         try(w1, 2, w2 => try(w2, 3, w3 => try(w3, 4, w4 => try(w4, 5, w5 =>
-          try(w5, 6, w6 => try(w6, 7, w7 => Window.close(w7))))))))))
+          try(w5, 6, w6 => try(w6, 7, w7 => try(w7, 8, w8 =>
+            Window.close(w8)))))))))))
     case Fail{(+code, message)}:
       +none = Bool.show(U32.is_eq(code, 45) || U32.is_eq(code, 95))
       do IO<Unit>:
+        IO.print(none)
         IO.print(none)
         IO.print(none)
         IO.print(none)
@@ -112,6 +118,7 @@ def main() -> IO(Unit):
     result : Result<&1, &1, U32 & String, Window> <- Window.open("Bend", 64, 48)
     opened(result)
 
+#|True
 #|True
 #|True
 #|True
