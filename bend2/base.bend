@@ -653,9 +653,10 @@ def Window.click_time(window: Window) -> IO(Window & U32):
   import "./effs/window.c"
   import "./effs/window_click_time.js"
 
-# The clipboard's text, at most max bytes of it, cut at a whole character.
-# Fail with ENOENT when it holds no text (nothing, or only a picture), and
-# with ENOTSUP on X11 and in the JS lane, which do not read it.
+# The clipboard's text, at most max bytes of it, cut at a whole character
+# (the empty text when that is what it holds). Fail with ENOENT when it
+# holds no text (nothing, or only a picture), and with ENOTSUP on X11 and
+# in the JS lane, which do not read it.
 def Window.paste(window: Window, max: U32) ->
   IO(Window & Result<&1, &1, U32 & String, String>):
   import "./effs/window.c"

@@ -2244,16 +2244,25 @@ static void __attribute__((constructor)) window_scale_use(void) {
 #ifdef __OBJC__
 
 // The general pasteboard's text as UTF-8: at most max bytes, less the bytes
-// of a character the cut would split.
+// of a character the cut would split. Only the first max UTF-16 units are
+// converted (they are never more bytes than units), less half a pair.
 static Term window_paste(Env e, u64 max) {
   @autoreleasepool {
     NSString* text = [NSPasteboard.generalPasteboard
       stringForType:NSPasteboardTypeString];
-    NSData*   data = [text dataUsingEncoding:NSUTF8StringEncoding
-      allowLossyConversion:YES];
-    if (data == nil || data.length == 0) {
+    if (text == nil) {
       return io_fail(e, ENOENT, "Window.paste: the clipboard holds no text");
     }
+    if (text.length > max) {
+      u64 units = max;
+      if (units > 0
+        && CFStringIsSurrogateHighCharacter([text characterAtIndex:units - 1])) {
+        units -= 1;
+      }
+      text = [text substringToIndex:units];
+    }
+    NSData* data = [text dataUsingEncoding:NSUTF8StringEncoding
+      allowLossyConversion:YES];
     const uint8_t* p = data.bytes;
     u64            n = data.length;
     if (n > max) {

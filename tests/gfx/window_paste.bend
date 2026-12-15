@@ -1,6 +1,7 @@
 # Window.paste reads the clipboard's text: the whole text when max holds it,
-# its first max bytes less a split character otherwise, "" for max 0, and
-# ENOENT when the clipboard holds no text. The test's own effects put a text
+# its first max bytes less a split character otherwise, "" for max 0,
+# ENOENT when the clipboard holds no text, and "" again when the empty text
+# is what Window.copy put there. The test's own effects put a text
 # there (or clear it), and keep what was there first (every item, in every
 # type) to give it back at the end; a second run on the machine waits for
 # the first, since the clipboard is one. X11 does not read the clipboard:
@@ -41,6 +42,10 @@ def none(got: Window & Result<&1, &1, U32 & String, String>,
     case Fail{(+code, message)}:
       next(window, U32.is_eq(code, 2) || unsup(code))
 
+def after(done: Window & Result<&1, &1, U32 & String, Unit>) -> Window:
+  (window, result) = done
+  window
+
 def say(ok: Bool) -> IO(Unit):
   IO.print(Bool.show(ok))
 
@@ -59,8 +64,12 @@ def rest(w0: Window) -> IO(Unit):
           empty : Window & Result<&1, &1, U32 & String, String> <- Window.paste(gone, 64)
           none(empty, w4 => d => do IO<Unit>:
             u4 : Unit <- say(d)
-            back : Window <- give(w4)
-            Window.close(back)))))
+            done : Window & Result<&1, &1, U32 & String, Unit> <- Window.copy(w4, "")
+            blank : Window & Result<&1, &1, U32 & String, String> <- Window.paste(after(done), 64)
+            reads(blank, "", w5 => f => do IO<Unit>:
+              u5 : Unit <- say(f)
+              back : Window <- give(w5)
+              Window.close(back))))))
 
 def run(window: Window) -> IO(Unit):
   do IO<Unit>:
@@ -77,6 +86,7 @@ def opened(result: Result<&1, &1, U32 & String, Window>) -> IO(Unit):
         u1 : Unit <- say(unsup(code))
         u2 : Unit <- say(unsup(code))
         u3 : Unit <- say(unsup(code))
+        u4 : Unit <- say(unsup(code))
         say(unsup(code))
 
 def main() -> IO(Unit):
@@ -84,6 +94,7 @@ def main() -> IO(Unit):
     result : Result<&1, &1, U32 & String, Window> <- Window.open("Bend", 64, 48)
     opened(result)
 
+#|True
 #|True
 #|True
 #|True
