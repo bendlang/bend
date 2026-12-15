@@ -52,7 +52,7 @@ static void mic_ring_heard(void* ctx, AudioQueueRef q, AudioQueueBufferRef b,
 // An input queue of float32 mono at the asked rate (the queue converts
 // from the device's own), with three buffers of 20 ms, on the queue's own
 // thread. A microphone the user has refused is EACCES; one not yet asked
-// about is asked for, and hears silence until the user answers.
+// about is asked for, and the open waits for the answer.
 static u32 mic_ring_start(MicRing* p, u32 rate) {
   AVAuthorizationStatus may =
     [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
@@ -61,8 +61,17 @@ static u32 mic_ring_start(MicRing* p, u32 rate) {
     return EACCES;
   }
   if (may == AVAuthorizationStatusNotDetermined) {
+    dispatch_semaphore_t answered = dispatch_semaphore_create(0);
+    __block BOOL         allowed  = NO;
     [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio
-      completionHandler:^(BOOL granted) {}];
+      completionHandler:^(BOOL granted) {
+        allowed = granted;
+        dispatch_semaphore_signal(answered);
+      }];
+    dispatch_semaphore_wait(answered, DISPATCH_TIME_FOREVER);
+    if (!allowed) {
+      return EACCES;
+    }
   }
   AudioStreamBasicDescription fmt = { 0 };
   fmt.mSampleRate       = rate;
@@ -100,19 +109,24 @@ static void mic_ring_free(MicRing* p) {
 #elif defined(__linux__)
 
 // A thread takes up to 256 samples at a time from the default ALSA
-// capture device, waiting at most 50 ms for them so a close is seen; an
-// error ALSA can't recover stops the thread, and the microphone hears
-// nothing more.
+// capture device, waiting at most 50 ms for them so a close is seen. A
+// recovered stream is left stopped, and a read this small does not start
+// it, so the thread starts it again; an error ALSA can't recover stops the
+// thread, and the microphone hears nothing more. The samples start as
+// silence: ALSA's null device answers a read without writing any.
 static void* mic_ring_pump(void* ctx) {
   MicRing* p = ctx;
-  float    in[256];
+  float    in[256] = { 0 };
   while (atomic_load_explicit(&p->done, memory_order_relaxed) == 0) {
     snd_pcm_wait(p->unit, 50);
     snd_pcm_sframes_t n = snd_pcm_readi(p->unit, in, 256);
     if (n > 0) {
       mic_ring_put(p, in, (u32)n);
-    } else if (n != -EAGAIN && snd_pcm_recover(p->unit, (int)n, 1) < 0) {
-      break;
+    } else if (n < 0 && n != -EAGAIN) {
+      if (snd_pcm_recover(p->unit, (int)n, 1) < 0) {
+        break;
+      }
+      snd_pcm_start(p->unit);
     }
   }
   return NULL;
@@ -163,18 +177,32 @@ static void mic_ring_free(MicRing* p) {
 #endif
 
 #ifdef CID(Mic.open)
-Term mic_open_run(Env e, Term* f, IoWork* w) {
-  u32      rate = (u32)f[0];
-  MicRing* p    = io_mem(calloc(1, sizeof *p));
-  u32      code = rate < 8000 || rate > 192000 ? EINVAL
-    : mic_ring_start(p, rate);
-  if (code != 0) {
+// The device opens on a helper thread: on macOS the first open waits for
+// the user's answer, and the program's other computations run meanwhile.
+static void mic_open_call(IoWork* w) {
+  MicRing* p = io_mem(calloc(1, sizeof *p));
+  w->code = mic_ring_start(p, w->word);
+  w->hand = (intptr_t)p;
+  if (w->code != 0) {
     mic_ring_free(p);
-    return io_fail(e, code, code == EINVAL ? NULL
-      : code == EACCES ? "Mic.open: the microphone is not allowed"
+  }
+}
+
+static Term mic_open_pack(Env e, IoWork* w) {
+  if (w->code != 0) {
+    return io_fail(e, w->code, w->code == EACCES
+      ? "Mic.open: the microphone is not allowed"
       : "Mic.open: no microphone");
   }
-  return io_done(e, io_hand((intptr_t)p));
+  return io_done(e, io_hand(w->hand));
+}
+
+Term mic_open_run(Env e, Term* f, IoWork* w) {
+  w->word = (u32)f[0];
+  if (w->word < 8000 || w->word > 192000) {
+    return io_fail(e, EINVAL, NULL);
+  }
+  return io_work(w, mic_open_call, mic_open_pack);
 }
 
 static void __attribute__((constructor)) mic_open_use(void) {

@@ -655,8 +655,8 @@ def Audio.close(audio: Audio) -> IO(Unit):
 # The default microphone, heard at rate samples a second on one channel (the
 # system converts from the device's own). A rate outside 8000 to 192000
 # fails with EINVAL, no input device with ENODEV, and on macOS a microphone
-# the user has refused this program with EACCES; the first open asks. The
-# JS lane opens a microphone that hears nothing.
+# the user has refused this program with EACCES; the first open asks, and
+# waits for the answer. The JS lane opens a microphone that hears nothing.
 def Mic.open(rate: U32) -> IO(Result<&1, &1, U32 & String, Mic>):
   import "./effs/mic.c"
   import "./effs/mic_open.js"
