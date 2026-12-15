@@ -1,12 +1,22 @@
 # Window.paste reads the clipboard's text: the whole text when max holds it,
 # its first max bytes less a split character otherwise, "" for max 0, and
-# ENOENT when the clipboard holds no text. The test's own effect puts a text
-# there (or clears it) and hands back what was there, which is put back at
-# the end. X11 does not read the clipboard: ENOTSUP, and the lines still
-# read True; so does a machine with no display, where Window.open fails.
+# ENOENT when the clipboard holds no text. The test's own effects put a text
+# there (or clear it), and keep what was there first (every item, in every
+# type) to give it back at the end; a second run on the machine waits for
+# the first, since the clipboard is one. X11 does not read the clipboard:
+# ENOTSUP, and the lines still read True; so does a machine with no display,
+# where Window.open fails.
 import Base
 
-def put(window: Window, text: String) -> IO(Window & String):
+def keep(window: Window) -> IO(Window):
+  import "./window_paste.c"
+  import "./window_paste.js"
+
+def give(window: Window) -> IO(Window):
+  import "./window_paste.c"
+  import "./window_paste.js"
+
+def put(window: Window, text: String) -> IO(Window):
   import "./window_paste.c"
   import "./window_paste.js"
 
@@ -34,8 +44,7 @@ def none(got: Window & Result<&1, &1, U32 & String, String>,
 def say(ok: Bool) -> IO(Unit):
   IO.print(Bool.show(ok))
 
-def rest(kept: Window & String) -> IO(Unit):
-  (w0, before) = kept
+def rest(w0: Window) -> IO(Unit):
   do IO<Unit>:
     whole : Window & Result<&1, &1, U32 & String, String> <- Window.paste(w0, 64)
     reads(whole, "olá, 👍 Bend", w1 => a => do IO<Unit>:
@@ -46,17 +55,18 @@ def rest(kept: Window & String) -> IO(Unit):
         zero : Window & Result<&1, &1, U32 & String, String> <- Window.paste(w2, 0)
         reads(zero, "", w3 => c => do IO<Unit>:
           u3 : Unit <- say(c)
-          gone : Window & String <- put(w3, "")
-          empty : Window & Result<&1, &1, U32 & String, String> <- Window.paste(Pair.fst(Window, String, gone), 64)
+          gone : Window <- put(w3, "")
+          empty : Window & Result<&1, &1, U32 & String, String> <- Window.paste(gone, 64)
           none(empty, w4 => d => do IO<Unit>:
             u4 : Unit <- say(d)
-            back : Window & String <- put(w4, before)
-            Window.close(Pair.fst(Window, String, back))))))
+            back : Window <- give(w4)
+            Window.close(back)))))
 
 def run(window: Window) -> IO(Unit):
   do IO<Unit>:
-    kept : Window & String <- put(window, "olá, 👍 Bend")
-    rest(kept)
+    kept : Window <- keep(window)
+    w0 : Window <- put(kept, "olá, 👍 Bend")
+    rest(w0)
 
 def opened(result: Result<&1, &1, U32 & String, Window>) -> IO(Unit):
   match result:
