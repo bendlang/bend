@@ -547,6 +547,17 @@ static const u16 WIN_MOD_KEYS[8] = { 55, 54, 56, 60, 59, 62, 58, 61 };
 static const u64 WIN_MOD_BITS[8] = { 0x8, 0x10, 0x2, 0x4, 0x1, 0x2000, 0x20,
   0x40 };
 
+// NSApp drops the up of a key let go while Command is held, so it goes to
+// its window directly.
+static inline void window_send(NSEvent* ev) {
+  if (ev.type == NSEventTypeKeyUp && ev.window != nil
+    && (ev.modifierFlags & NSEventModifierFlagCommand)) {
+    [ev.window sendEvent:ev];
+  } else {
+    [NSApp sendEvent:ev];
+  }
+}
+
 // The view takes typed text as the Mac's text input client: keys go
 // through the input method, and its commits come to insertText as Text.
 // It draws no composition: marked holds it only so the method can work.
@@ -1456,17 +1467,6 @@ static void window_pipe(id<MTLDevice> dev) {
     [lib newFunctionWithName:@"window_dev"] error:&err];
   if (window_pso == nil) {
     err_fail(err.localizedDescription.UTF8String);
-  }
-}
-
-// NSApp drops the up of a key let go while Command is held, so it goes to
-// its window directly.
-static void window_send(NSEvent* ev) {
-  if (ev.type == NSEventTypeKeyUp && ev.window != nil
-    && (ev.modifierFlags & NSEventModifierFlagCommand)) {
-    [ev.window sendEvent:ev];
-  } else {
-    [NSApp sendEvent:ev];
   }
 }
 
