@@ -9,7 +9,12 @@
 # - Command held as the window takes the keys: a v comes the same way, its
 #   repeat alone, and Command let go after is no key going down;
 # - a keyboard's left Shift, Command and right Shift, down and up in turn,
-#   each by its own key.
+#   each by its own key;
+# - both Shifts from another program, with no bit to tell them apart: the
+#   one let go first comes up;
+# - a w with Command whose first event here is a repeat still comes between
+#   Command's down and up;
+# - a z with Command and Shift only in its flags comes between both.
 # X11 and a machine with no display print True for each.
 import Base
 
@@ -44,8 +49,14 @@ def want(mac: U32, step: U32) -> String:
       "65591+ 118+ 65591- 118- "
     case _ 3:
       "65591+ 118+ 65591- 118+ 118- "
-    case _ _:
+    case _ 4:
       "65592+ 65591+ 65596+ 65596- 65591- 65592- "
+    case _ 5:
+      "65592+ 65596+ 65596- 65592- "
+    case _ 6:
+      "65591+ 119+ 65591- 119- "
+    case _ _:
+      "65591+ 65592+ 122+ 65592- 65591- 122- "
 
 def seen(
   f: Window & Image & List<Event>, got: String,
@@ -82,11 +93,14 @@ def opened(result: Result<&1, &1, U32 & String, Window>) -> IO(Unit):
   match result:
     case Done{window}:
       watch(8n, window, "", w => got => try(w, 0, w0 => try(w0, 1, w1 =>
-        try(w1, 2, w2 => try(w2, 3, w3 => try(w3, 4, w4 =>
-          Window.close(w4)))))))
+        try(w1, 2, w2 => try(w2, 3, w3 => try(w3, 4, w4 => try(w4, 5, w5 =>
+          try(w5, 6, w6 => try(w6, 7, w7 => Window.close(w7))))))))))
     case Fail{(+code, message)}:
       +none = Bool.show(U32.is_eq(code, 45) || U32.is_eq(code, 95))
       do IO<Unit>:
+        IO.print(none)
+        IO.print(none)
+        IO.print(none)
         IO.print(none)
         IO.print(none)
         IO.print(none)
@@ -98,6 +112,9 @@ def main() -> IO(Unit):
     result : Result<&1, &1, U32 & String, Window> <- Window.open("Bend", 64, 48)
     opened(result)
 
+#|True
+#|True
+#|True
 #|True
 #|True
 #|True

@@ -53,6 +53,27 @@ Term feed_run(Env e, Term* f, IoWork* w) {
     command_mod(win, 55, 0);
     return io_tup(e, f[0], (Term)1);
   }
+  if (step == 5) {
+    u64 shift = NSEventModifierFlagShift;
+    window_send(command_key(win, NSEventTypeFlagsChanged, @"", 56, shift));
+    window_send(command_key(win, NSEventTypeFlagsChanged, @"", 60, shift));
+    window_send(command_key(win, NSEventTypeFlagsChanged, @"", 60, shift));
+    window_send(command_key(win, NSEventTypeFlagsChanged, @"", 56, 0));
+    return io_tup(e, f[0], (Term)1);
+  }
+  if (step == 6) {
+    window_send(command_key(win, NSEventTypeKeyDown, @"w", 13,
+      NSEventModifierFlagCommand | 0x1000000));
+    window_send(command_key(win, NSEventTypeKeyUp, @"w", 13,
+      NSEventModifierFlagCommand));
+    return io_tup(e, f[0], (Term)1);
+  }
+  if (step == 7) {
+    u64 both = NSEventModifierFlagCommand | NSEventModifierFlagShift;
+    window_send(command_key(win, NSEventTypeKeyDown, @"Z", 6, both));
+    window_send(command_key(win, NSEventTypeKeyUp, @"Z", 6, both));
+    return io_tup(e, f[0], (Term)1);
+  }
   if (step == 4) {
     u64 shift = NSEventModifierFlagShift, command = NSEventModifierFlagCommand;
     command_mod(win, 56, shift | 0x2);

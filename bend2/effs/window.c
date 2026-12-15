@@ -537,6 +537,16 @@ static inline void window_focus(WinQueue* q, bool on) {
 
 #ifdef __OBJC__
 
+// The modifiers: Command, Shift, Control and Option, each with its left
+// key's code and its right's, and the bit a keyboard's flags hold for each
+// key (the device's) beside the modifier's own.
+static const u64 WIN_MODS[4] = { NSEventModifierFlagCommand,
+  NSEventModifierFlagShift, NSEventModifierFlagControl,
+  NSEventModifierFlagOption };
+static const u16 WIN_MOD_KEYS[8] = { 55, 54, 56, 60, 59, 62, 58, 61 };
+static const u64 WIN_MOD_BITS[8] = { 0x8, 0x10, 0x2, 0x4, 0x1, 0x2000, 0x20,
+  0x40 };
+
 // The view takes typed text as the Mac's text input client: keys go
 // through the input method, and its commits come to insertText as Text.
 // It draws no composition: marked holds it only so the method can work.
@@ -657,35 +667,46 @@ static inline void window_focus(WinQueue* q, bool on) {
   free(q.evs);
 }
 
-- (void)key:(NSEvent*)ev down:(BOOL)down {
+- (u32)code:(NSEvent*)ev {
   NSString* s = [ev.charactersIgnoringModifiers lowercaseString];
-  u32 code = s.length > 0 ? [s characterAtIndex:0] : 65536 + ev.keyCode;
-  window_push(&q, CID(Key), code, down, 0, 0);
+  return s.length > 0 ? [s characterAtIndex:0] : 65536 + ev.keyCode;
 }
 
-// Whether the program has been told that a Command key (54 the right one,
-// 55 the left) is down.
-- (BOOL)commandHeld {
+- (void)key:(NSEvent*)ev down:(BOOL)down {
+  window_push(&q, CID(Key), [self code:ev], down, 0, 0);
+}
+
+// Whether the program has been told that the key is down.
+- (BOOL)held:(u32)key {
   for (u32 i = 0; i < q.nk; i += 1) {
-    if (q.keys[i] == 65536 + 54 || q.keys[i] == 65536 + 55) {
+    if (q.keys[i] == key) {
       return YES;
     }
   }
   return NO;
 }
 
-// A key with Command that no flagsChanged announced (another program sent
-// it, or Command went down before the window had the keys) comes between
-// Command's own down and up; its repeats come alone, as a held key's do.
+// A key with Command comes with the modifiers its flags hold: one that no
+// flagsChanged announced (another program sent the key, or the modifier
+// went down before the window had the keys) goes down before the key and
+// up after it. A key the program already has down is repeating, and comes
+// alone, as a held key's repeats do.
 - (void)keyDown:(NSEvent*)ev {
   if (ev.modifierFlags & NSEventModifierFlagCommand) {
-    BOOL tell = !ev.isARepeat && ![self commandHeld];
-    if (tell) {
-      window_push(&q, CID(Key), 65536 + 55, true, 0, 0);
+    u32 tell = 0;
+    for (u32 i = 0; i < 8 && ![self held:[self code:ev]]; i += 2) {
+      if ((ev.modifierFlags & WIN_MODS[i / 2])
+        && ![self held:65536 + WIN_MOD_KEYS[i]]
+        && ![self held:65536 + WIN_MOD_KEYS[i + 1]]) {
+        tell |= 1u << i;
+        window_push(&q, CID(Key), 65536 + WIN_MOD_KEYS[i], true, 0, 0);
+      }
     }
     [self key:ev down:YES];
-    if (tell) {
-      window_push(&q, CID(Key), 65536 + 55, false, 0, 0);
+    for (u32 i = 8; i > 0; i -= 2) {
+      if (tell >> (i - 2) & 1) {
+        window_push(&q, CID(Key), 65536 + WIN_MOD_KEYS[i - 2], false, 0, 0);
+      }
     }
     return;
   }
@@ -783,29 +804,23 @@ static inline void window_focus(WinQueue* q, bool on) {
 
 // A modifier is down when the event's flags hold its key's own bit: the
 // device's, which tells the left key from the right, when the event has
-// one for the modifier (a keyboard's does), the modifier's otherwise (an
-// event another program made has no more). No flags are kept from one
-// event to the next: a modifier pressed or let go while another window had
-// the keys would leave them stale, and its next press would read as a
-// release.
+// one for the modifier (a keyboard's does). An event another program made
+// may have only the modifier's bit, which either key holds: then a key
+// the program has down is going up. No flags are kept from one event to
+// the next: a modifier pressed or let go while another window had the keys
+// would leave them stale, and its next press would read as a release.
 - (void)flagsChanged:(NSEvent*)ev {
-  static const u16 keys[] = { 55, 54, 56, 60, 59, 62, 58, 61 };
-  static const u64 mine[] = { 0x8, 0x10, 0x2, 0x4, 0x1, 0x2000, 0x20, 0x40 };
-  static const u64 both[] = { 0x18, 0x18, 0x6, 0x6, 0x2001, 0x2001, 0x60, 0x60 };
-  static const u64 mods[] = { NSEventModifierFlagCommand,
-    NSEventModifierFlagCommand, NSEventModifierFlagShift,
-    NSEventModifierFlagShift, NSEventModifierFlagControl,
-    NSEventModifierFlagControl, NSEventModifierFlagOption,
-    NSEventModifierFlagOption };
-  u64 now = ev.modifierFlags;
-  u64 bit = ev.keyCode == 57 ? NSEventModifierFlagCapsLock
-    : NSEventModifierFlagFunction;
+  u64  now  = ev.modifierFlags;
+  bool down = (now & (ev.keyCode == 57 ? NSEventModifierFlagCapsLock
+    : NSEventModifierFlagFunction)) != 0;
   for (u32 i = 0; i < 8; i += 1) {
-    if (keys[i] == ev.keyCode) {
-      bit = now & both[i] ? mine[i] : mods[i];
+    if (WIN_MOD_KEYS[i] == ev.keyCode) {
+      down = now & (WIN_MOD_BITS[i] | WIN_MOD_BITS[i ^ 1])
+        ? (now & WIN_MOD_BITS[i]) != 0
+        : (now & WIN_MODS[i / 2]) && ![self held:65536 + ev.keyCode];
     }
   }
-  window_push(&q, CID(Key), 65536 + ev.keyCode, (now & bit) != 0, 0, 0);
+  window_push(&q, CID(Key), 65536 + ev.keyCode, down, 0, 0);
 }
 
 - (NSPoint)at:(NSEvent*)ev {
