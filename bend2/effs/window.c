@@ -543,7 +543,6 @@ static inline void window_focus(WinQueue* q, bool on) {
 @interface BendView : NSView <NSWindowDelegate, NSTextInputClient> {
   @public
   WinQueue       q;
-  u64            flags;
   BOOL           grab;
   BOOL           eraser;
   CGSize         draw_size;
@@ -782,10 +781,31 @@ static inline void window_focus(WinQueue* q, bool on) {
   [self key:ev down:NO];
 }
 
+// A modifier is down when the event's flags hold its key's own bit: the
+// device's, which tells the left key from the right, when the event has
+// one for the modifier (a keyboard's does), the modifier's otherwise (an
+// event another program made has no more). No flags are kept from one
+// event to the next: a modifier pressed or let go while another window had
+// the keys would leave them stale, and its next press would read as a
+// release.
 - (void)flagsChanged:(NSEvent*)ev {
+  static const u16 keys[] = { 55, 54, 56, 60, 59, 62, 58, 61 };
+  static const u64 mine[] = { 0x8, 0x10, 0x2, 0x4, 0x1, 0x2000, 0x20, 0x40 };
+  static const u64 both[] = { 0x18, 0x18, 0x6, 0x6, 0x2001, 0x2001, 0x60, 0x60 };
+  static const u64 mods[] = { NSEventModifierFlagCommand,
+    NSEventModifierFlagCommand, NSEventModifierFlagShift,
+    NSEventModifierFlagShift, NSEventModifierFlagControl,
+    NSEventModifierFlagControl, NSEventModifierFlagOption,
+    NSEventModifierFlagOption };
   u64 now = ev.modifierFlags;
-  window_push(&q, CID(Key), 65536 + ev.keyCode, (now & ~flags) != 0, 0, 0);
-  flags = now;
+  u64 bit = ev.keyCode == 57 ? NSEventModifierFlagCapsLock
+    : NSEventModifierFlagFunction;
+  for (u32 i = 0; i < 8; i += 1) {
+    if (keys[i] == ev.keyCode) {
+      bit = now & both[i] ? mine[i] : mods[i];
+    }
+  }
+  window_push(&q, CID(Key), 65536 + ev.keyCode, (now & bit) != 0, 0, 0);
 }
 
 - (NSPoint)at:(NSEvent*)ev {
@@ -928,10 +948,7 @@ static inline void window_focus(WinQueue* q, bool on) {
   window_focus(&q, false);
 }
 
-// The modifiers that changed while another window had the keys sent no
-// flagsChanged here.
 - (void)windowDidBecomeKey:(NSNotification*)note {
-  flags = NSEvent.modifierFlags;
   window_focus(&q, true);
 }
 
@@ -1102,7 +1119,6 @@ static u32 window_make(const char* title, u32 w, u32 h, intptr_t* out,
     win.title = [NSString stringWithUTF8String:title];
     [win setContentSize:NSMakeSize(w, h)];
     BendView* view = [[BendView alloc] initWithFrame:win.contentLayoutRect];
-    view->flags = NSEvent.modifierFlags;
     view->draw_size = CGSizeMake(w, h);
     view->points = CGSizeMake(w, h);
     view->per_point = 1;

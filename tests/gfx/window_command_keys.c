@@ -20,20 +20,48 @@ static void command_press(NSWindow* win, NSString* s, u16 code) {
     NSEventModifierFlagCommand));
 }
 
+// A modifier's key as a keyboard sends it: the flags carry 0x100 and the
+// device's bit of each key held (0x2 the left Shift, 0x4 the right, 0x8
+// the left Command) beside the modifier's own.
+static void command_mod(NSWindow* win, u16 code, NSEventModifierFlags flags) {
+  window_send(command_key(win, NSEventTypeFlagsChanged, @"", code,
+    flags | 0x100));
+}
+
 Term feed_run(Env e, Term* f, IoWork* w) {
   NSWindow* win  = (__bridge NSWindow*)(void*)(uintptr_t)io_hand_v(f[0]);
   BendView* view = (BendView*)win.contentView;
   u32       step = (u32)f[1];
+  NSNotification* came = [NSNotification notificationWithName:@"test"
+    object:win];
   if (step == 2) {
     command_press(win, @"v", 9);
     return io_tup(e, f[0], (Term)1);
   }
+  if (step == 3) {
+    [view windowDidResignKey:came];
+    [view windowDidBecomeKey:came];
+    window_send(command_key(win, NSEventTypeKeyDown, @"v", 9,
+      NSEventModifierFlagCommand | 0x108));
+    window_send(command_key(win, NSEventTypeKeyUp, @"v", 9,
+      NSEventModifierFlagCommand | 0x108));
+    command_mod(win, 55, 0);
+    return io_tup(e, f[0], (Term)1);
+  }
+  if (step == 4) {
+    u64 shift = NSEventModifierFlagShift, command = NSEventModifierFlagCommand;
+    command_mod(win, 56, shift | 0x2);
+    command_mod(win, 55, shift | command | 0xA);
+    command_mod(win, 60, shift | command | 0xE);
+    command_mod(win, 60, shift | command | 0xA);
+    command_mod(win, 55, shift | 0x2);
+    command_mod(win, 56, 0);
+    return io_tup(e, f[0], (Term)1);
+  }
   command_flag(win, YES);
   if (step == 1) {
-    NSNotification* note = [NSNotification notificationWithName:@"test"
-      object:win];
-    [view windowDidResignKey:note];
-    [view windowDidBecomeKey:note];
+    [view windowDidResignKey:came];
+    [view windowDidBecomeKey:came];
     command_flag(win, YES);
   }
   command_press(win, step == 0 ? @"d" : @"a", step == 0 ? 2 : 0);
