@@ -537,13 +537,33 @@ static inline void window_focus(WinQueue* q, bool on) {
 
 #ifdef __OBJC__
 
+// The modifiers: Command, Shift, Control and Option, each with its left
+// key's code and its right's, and the bit a keyboard's flags hold for each
+// key (the device's) beside the modifier's own.
+static const u64 WIN_MODS[4] = { NSEventModifierFlagCommand,
+  NSEventModifierFlagShift, NSEventModifierFlagControl,
+  NSEventModifierFlagOption };
+static const u16 WIN_MOD_KEYS[8] = { 55, 54, 56, 60, 59, 62, 58, 61 };
+static const u64 WIN_MOD_BITS[8] = { 0x8, 0x10, 0x2, 0x4, 0x1, 0x2000, 0x20,
+  0x40 };
+
+// NSApp drops the up of a key let go while Command is held, so it goes to
+// its window directly.
+static inline void window_send(NSEvent* ev) {
+  if (ev.type == NSEventTypeKeyUp && ev.window != nil
+    && (ev.modifierFlags & NSEventModifierFlagCommand)) {
+    [ev.window sendEvent:ev];
+  } else {
+    [NSApp sendEvent:ev];
+  }
+}
+
 // The view takes typed text as the Mac's text input client: keys go
 // through the input method, and its commits come to insertText as Text.
 // It draws no composition: marked holds it only so the method can work.
 @interface BendView : NSView <NSWindowDelegate, NSTextInputClient> {
   @public
   WinQueue       q;
-  u64            flags;
   BOOL           grab;
   BOOL           eraser;
   CGSize         draw_size;
@@ -658,17 +678,52 @@ static inline void window_focus(WinQueue* q, bool on) {
   free(q.evs);
 }
 
-- (void)key:(NSEvent*)ev down:(BOOL)down {
+- (u32)code:(NSEvent*)ev {
   NSString* s = [ev.charactersIgnoringModifiers lowercaseString];
-  u32 code = s.length > 0 ? [s characterAtIndex:0] : 65536 + ev.keyCode;
-  window_push(&q, CID(Key), code, down, 0, 0);
+  return s.length > 0 ? [s characterAtIndex:0] : 65536 + ev.keyCode;
 }
 
+- (void)key:(NSEvent*)ev down:(BOOL)down {
+  window_push(&q, CID(Key), [self code:ev], down, 0, 0);
+}
+
+// Whether the program has been told that the key is down.
+- (BOOL)held:(u32)key {
+  for (u32 i = 0; i < q.nk; i += 1) {
+    if (q.keys[i] == key) {
+      return YES;
+    }
+  }
+  return NO;
+}
+
+// A key with Command comes with the modifiers its flags hold: one that no
+// flagsChanged announced (another program sent the key, or the modifier
+// went down before the window had the keys) goes down before the key and
+// up after it, as its right key when the flags hold only that one's bit.
+// A repeat of a key the program has down comes alone, as a held key's
+// repeats do.
 - (void)keyDown:(NSEvent*)ev {
-  [self key:ev down:YES];
-  if (ev.modifierFlags & NSEventModifierFlagCommand) {
+  u64 now = ev.modifierFlags;
+  if (now & NSEventModifierFlagCommand) {
+    u32  told[4], n = 0;
+    bool again = ev.isARepeat && [self held:[self code:ev]];
+    for (u32 i = 0; i < 8 && !again; i += 2) {
+      if ((now & WIN_MODS[i / 2]) && ![self held:65536 + WIN_MOD_KEYS[i]]
+        && ![self held:65536 + WIN_MOD_KEYS[i + 1]]) {
+        bool right = (now & (WIN_MOD_BITS[i] | WIN_MOD_BITS[i + 1]))
+          == WIN_MOD_BITS[i + 1];
+        told[n++] = 65536 + WIN_MOD_KEYS[i + right];
+        window_push(&q, CID(Key), told[n - 1], true, 0, 0);
+      }
+    }
+    [self key:ev down:YES];
+    while (n > 0) {
+      window_push(&q, CID(Key), told[--n], false, 0, 0);
+    }
     return;
   }
+  [self key:ev down:YES];
   BOOL fresh = marked.length == 0;
   held  = [NSMutableArray new];
   other = NO;
@@ -760,10 +815,27 @@ static inline void window_focus(WinQueue* q, bool on) {
   [self key:ev down:NO];
 }
 
+// A modifier is down when the event's flags hold its key's own bit: the
+// device's, which tells the left key from the right, when the event has
+// one for the modifier (a keyboard's does). An event another program made
+// may have only the modifier's bit, which either key holds: then a key
+// the program has down is going up (and with both keys held before the
+// window had the keys, the first let go reads as pressed: such an event
+// cannot say which). No flags are kept from one event to the next: a
+// modifier pressed or let go while another window had the keys would leave
+// them stale, and its next press would read as a release.
 - (void)flagsChanged:(NSEvent*)ev {
-  u64 now = ev.modifierFlags;
-  window_push(&q, CID(Key), 65536 + ev.keyCode, (now & ~flags) != 0, 0, 0);
-  flags = now;
+  u64  now  = ev.modifierFlags;
+  bool down = (now & (ev.keyCode == 57 ? NSEventModifierFlagCapsLock
+    : NSEventModifierFlagFunction)) != 0;
+  for (u32 i = 0; i < 8; i += 1) {
+    if (WIN_MOD_KEYS[i] == ev.keyCode) {
+      down = now & (WIN_MOD_BITS[i] | WIN_MOD_BITS[i ^ 1])
+        ? (now & WIN_MOD_BITS[i]) != 0
+        : (now & WIN_MODS[i / 2]) && ![self held:65536 + ev.keyCode];
+    }
+  }
+  window_push(&q, CID(Key), 65536 + ev.keyCode, down, 0, 0);
 }
 
 - (NSPoint)at:(NSEvent*)ev {
@@ -1077,7 +1149,6 @@ static u32 window_make(const char* title, u32 w, u32 h, intptr_t* out,
     win.title = [NSString stringWithUTF8String:title];
     [win setContentSize:NSMakeSize(w, h)];
     BendView* view = [[BendView alloc] initWithFrame:win.contentLayoutRect];
-    view->flags = NSEvent.modifierFlags;
     view->draw_size = CGSizeMake(w, h);
     view->points = CGSizeMake(w, h);
     view->per_point = 1;
@@ -1408,7 +1479,7 @@ static void window_wait(bool* done) {
       NSEvent* ev = [NSApp nextEventMatchingMask:NSEventMaskAny
         untilDate:NSDate.distantPast inMode:NSDefaultRunLoopMode dequeue:YES];
       if (ev != nil) {
-        [NSApp sendEvent:ev];
+        window_send(ev);
       } else if (*done) {
         return;
       } else {
@@ -2526,7 +2597,7 @@ static void window_close(intptr_t at) {
       NSEvent* ev = [NSApp nextEventMatchingMask:NSEventMaskAny
         untilDate:NSDate.distantPast inMode:NSDefaultRunLoopMode dequeue:YES];
       if (ev != nil) {
-        [NSApp sendEvent:ev];
+        window_send(ev);
       } else {
         CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, true);
       }
