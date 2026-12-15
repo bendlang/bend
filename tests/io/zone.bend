@@ -101,6 +101,7 @@ def main():
     h : Unit <- try("folder", "America", False{})
     m : Unit <- try("other file", "leapseconds", False{})
     i : Unit <- try("trailing", "America/Sao_Paulo/", False{})
+    n : Unit <- try("slash", "/usr/share/zoneinfo/Europe/Lisbon/", False{})
     j : Unit <- try("elsewhere", "/tmp/zone", False{})
     k : Unit <- try("empty", "", False{})
     l : Unit <- system("localtime", ":/etc/localtime")
@@ -116,6 +117,7 @@ def main():
 #|folder=none
 #|other file=none
 #|trailing=none
+#|slash=none
 #|elsewhere=none
 #|empty=none
 #|localtime=system

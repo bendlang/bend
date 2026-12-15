@@ -29,24 +29,36 @@ function io_zone_path(fs, path) {
     ? name : null;
 }
 
+// /etc/timezone is believed only while its zone's file is the same as the
+// copy in /etc/localtime.
+function io_zone_same(fs, a, b) {
+  try {
+    return fs.readFileSync(a).equals(fs.readFileSync(b));
+  } catch (_) {
+    return false;
+  }
+}
+
 function io_zone_now() {
   if (typeof process === "undefined") {
     const name = Intl.DateTimeFormat().resolvedOptions().timeZone ?? "";
     return io_zone_named(name) ? name : null;
   }
   const fs  = require("fs");
-  const dir = process.env.TZDIR ?? "/usr/share/zoneinfo";
+  const dir = "/usr/share/zoneinfo/";
   // Bun reads an empty TZ it inherited as undefined, as an unset one, but
   // lists it among the environment's keys.
   const set = Object.keys(process.env).includes("TZ");
   let tz    = process.env.TZ ?? (set ? "" : null);
-  let got = null;
+  let got   = null;
+  let copy  = false;
   if (tz !== null && tz.startsWith(":")) {
     tz = tz.slice(1);
   }
   if (tz === null || tz === "/etc/localtime") {
-    got = io_zone_path(fs, "/etc/localtime");
-    tz  = "";
+    got  = io_zone_path(fs, "/etc/localtime");
+    tz   = "";
+    copy = true;
     if (got === null) {
       try {
         tz = fs.readFileSync("/etc/timezone", "utf8").split(/[\r\n]/)[0];
@@ -54,10 +66,11 @@ function io_zone_now() {
       }
     }
   }
-  if (got === null && tz.startsWith("/")) {
+  if (got === null && !copy && tz.startsWith("/") && !tz.endsWith("/")) {
     got = io_zone_path(fs, tz);
-  } else if (got === null && io_zone_named(tz)) {
-    got = io_zone_path(fs, dir + "/" + tz);
+  } else if (got === null && io_zone_named(tz)
+    && (!copy || io_zone_same(fs, dir + tz, "/etc/localtime"))) {
+    got = io_zone_path(fs, dir + tz);
   }
   return got;
 }

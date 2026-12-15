@@ -42,39 +42,56 @@ static const char* io_zone_path(const char* path, char* buf) {
   return s != NULL && io_zone_named(s) ? s : NULL;
 }
 
+static bool io_zone_same(const char* a, const char* b) {
+  FILE* fa   = fopen(a, "rb");
+  FILE* fb   = fopen(b, "rb");
+  bool  same = fa != NULL && fb != NULL;
+  for (size_t n = 4096; same && n == 4096;) {
+    char xa[4096], xb[4096];
+    n    = fread(xa, 1, sizeof xa, fa);
+    same = fread(xb, 1, sizeof xb, fb) == n && memcmp(xa, xb, n) == 0;
+  }
+  if (fa != NULL) {
+    fclose(fa);
+  }
+  if (fb != NULL) {
+    fclose(fb);
+  }
+  return same;
+}
+
 // TZ, when set, is the process's zone: the path of a zone's file, or a
-// name, which is one only when the zone folder ($TZDIR, or
-// /usr/share/zoneinfo) holds its file: "UTC0" and "BRT3" read as names and
-// are rules. Unset (or naming /etc/localtime, which says the same), the
-// system's zone is where /etc/localtime points; a system that keeps a copy
-// there names the zone in /etc/timezone.
+// name, which is one only when /usr/share/zoneinfo holds its file: "UTC0"
+// and "BRT3" read as names and are rules. Unset (or naming /etc/localtime,
+// which says the same), the system's zone is where /etc/localtime points;
+// a system that keeps a copy there names the zone in /etc/timezone, which
+// is believed only while that zone's file is the same as the copy.
 Term io_zone_run(Env e, Term* f, IoWork* w) {
-  char        buf[PATH_MAX], full[PATH_MAX], name[256];
-  const char* dir = getenv("TZDIR");
-  const char* tz  = getenv("TZ");
-  const char* got = NULL;
+  char        buf[PATH_MAX], full[PATH_MAX], name[256] = "";
+  const char* tz   = getenv("TZ");
+  const char* got  = NULL;
+  bool        copy = false;
   if (tz != NULL && *tz == ':') {
     tz += 1;
   }
   if (tz == NULL || strcmp(tz, "/etc/localtime") == 0) {
-    got = io_zone_path("/etc/localtime", buf);
-    tz  = "";
+    got  = io_zone_path("/etc/localtime", buf);
+    tz   = name;
+    copy = true;
     FILE* file = got == NULL ? fopen("/etc/timezone", "r") : NULL;
     if (file != NULL) {
       if (fgets(name, sizeof name, file) != NULL) {
         name[strcspn(name, "\r\n")] = '\0';
-        tz = name;
       }
       fclose(file);
     }
   }
-  if (got == NULL && *tz == '/') {
+  if (got == NULL && !copy && *tz == '/' && tz[strlen(tz) - 1] != '/') {
     got = io_zone_path(tz, buf);
-  } else if (got == NULL && io_zone_named(tz)) {
-    dir = dir != NULL ? dir : "/usr/share/zoneinfo";
-    if (snprintf(full, sizeof full, "%s/%s", dir, tz) < (int)sizeof full) {
-      got = io_zone_path(full, buf);
-    }
+  } else if (got == NULL && io_zone_named(tz) && snprintf(full, sizeof full,
+    "/usr/share/zoneinfo/%s", tz) < (int)sizeof full
+    && (!copy || io_zone_same(full, "/etc/localtime"))) {
+    got = io_zone_path(full, buf);
   }
   return got == NULL ? io_fail(e, ENOENT, NULL)
     : io_done(e, io_str(e, got, strlen(got)));
