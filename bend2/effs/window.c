@@ -676,10 +676,10 @@ static inline void window_focus(WinQueue* q, bool on) {
 
 // A key with Command that no flagsChanged announced (another program sent
 // it, or Command went down before the window had the keys) comes between
-// Command's own down and up.
+// Command's own down and up; its repeats come alone, as a held key's do.
 - (void)keyDown:(NSEvent*)ev {
   if (ev.modifierFlags & NSEventModifierFlagCommand) {
-    BOOL tell = ![self commandHeld];
+    BOOL tell = !ev.isARepeat && ![self commandHeld];
     if (tell) {
       window_push(&q, CID(Key), 65536 + 55, true, 0, 0);
     }

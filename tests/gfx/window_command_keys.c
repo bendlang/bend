@@ -1,11 +1,14 @@
 // The test's keys, fed as the system's are: 1 on the Mac, 0 elsewhere.
+// 0x1000000 in a key's flags is the test's own mark for a repeat.
 #ifdef __OBJC__
 
 static NSEvent* command_key(NSWindow* win, NSEventType type, NSString* s,
   u16 code, NSEventModifierFlags flags) {
+  BOOL again = (flags & 0x1000000) != 0;
   return [NSEvent keyEventWithType:type location:NSZeroPoint
-    modifierFlags:flags timestamp:0 windowNumber:win.windowNumber context:nil
-    characters:s charactersIgnoringModifiers:s isARepeat:NO keyCode:code];
+    modifierFlags:flags & ~0x1000000 timestamp:0
+    windowNumber:win.windowNumber context:nil characters:s
+    charactersIgnoringModifiers:s isARepeat:again keyCode:code];
 }
 
 static void command_flag(NSWindow* win, BOOL down) {
@@ -43,6 +46,8 @@ Term feed_run(Env e, Term* f, IoWork* w) {
     [view windowDidBecomeKey:came];
     window_send(command_key(win, NSEventTypeKeyDown, @"v", 9,
       NSEventModifierFlagCommand | 0x108));
+    window_send(command_key(win, NSEventTypeKeyDown, @"v", 9,
+      NSEventModifierFlagCommand | 0x108 | 0x1000000));
     window_send(command_key(win, NSEventTypeKeyUp, @"v", 9,
       NSEventModifierFlagCommand | 0x108));
     command_mod(win, 55, 0);

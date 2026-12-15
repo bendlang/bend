@@ -6,8 +6,8 @@
 #   down again when pressed after;
 # - a v sent by another program, with Command only in its flags, comes
 #   between Command's down and up;
-# - Command held as the window takes the keys: a v comes the same way, and
-#   Command let go after is no key going down;
+# - Command held as the window takes the keys: a v comes the same way, its
+#   repeat alone, and Command let go after is no key going down;
 # - a keyboard's left Shift, Command and right Shift, down and up in turn,
 #   each by its own key.
 # X11 and a machine with no display print True for each.
@@ -43,7 +43,7 @@ def want(mac: U32, step: U32) -> String:
     case _ 2:
       "65591+ 118+ 65591- 118- "
     case _ 3:
-      "65591+ 118+ 65591- 118- "
+      "65591+ 118+ 65591- 118+ 118- "
     case _ _:
       "65592+ 65591+ 65596+ 65596- 65591- 65592- "
 
