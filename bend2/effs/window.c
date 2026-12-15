@@ -664,11 +664,33 @@ static inline void window_focus(WinQueue* q, bool on) {
   window_push(&q, CID(Key), code, down, 0, 0);
 }
 
+// Whether the program has been told that a Command key (54 the right one,
+// 55 the left) is down.
+- (BOOL)commandHeld {
+  for (u32 i = 0; i < q.nk; i += 1) {
+    if (q.keys[i] == 65536 + 54 || q.keys[i] == 65536 + 55) {
+      return YES;
+    }
+  }
+  return NO;
+}
+
+// A key with Command that no flagsChanged announced (another program sent
+// it, or Command went down before the window had the keys) comes between
+// Command's own down and up.
 - (void)keyDown:(NSEvent*)ev {
-  [self key:ev down:YES];
   if (ev.modifierFlags & NSEventModifierFlagCommand) {
+    BOOL tell = ![self commandHeld];
+    if (tell) {
+      window_push(&q, CID(Key), 65536 + 55, true, 0, 0);
+    }
+    [self key:ev down:YES];
+    if (tell) {
+      window_push(&q, CID(Key), 65536 + 55, false, 0, 0);
+    }
     return;
   }
+  [self key:ev down:YES];
   BOOL fresh = marked.length == 0;
   held  = [NSMutableArray new];
   other = NO;
@@ -906,7 +928,10 @@ static inline void window_focus(WinQueue* q, bool on) {
   window_focus(&q, false);
 }
 
+// The modifiers that changed while another window had the keys sent no
+// flagsChanged here.
 - (void)windowDidBecomeKey:(NSNotification*)note {
+  flags = NSEvent.modifierFlags;
   window_focus(&q, true);
 }
 
@@ -1399,6 +1424,17 @@ static void window_pipe(id<MTLDevice> dev) {
   }
 }
 
+// NSApp drops the up of a key let go while Command is held, so it goes to
+// its window directly.
+static void window_send(NSEvent* ev) {
+  if (ev.type == NSEventTypeKeyUp && ev.window != nil
+    && (ev.modifierFlags & NSEventModifierFlagCommand)) {
+    [ev.window sendEvent:ev];
+  } else {
+    [NSApp sendEvent:ev];
+  }
+}
+
 // Waits for done inside the run loop, dispatching the events as they
 // come: the window server's work on this thread (a title-bar drag) runs
 // while the frame waits, not a frame later.
@@ -1408,7 +1444,7 @@ static void window_wait(bool* done) {
       NSEvent* ev = [NSApp nextEventMatchingMask:NSEventMaskAny
         untilDate:NSDate.distantPast inMode:NSDefaultRunLoopMode dequeue:YES];
       if (ev != nil) {
-        [NSApp sendEvent:ev];
+        window_send(ev);
       } else if (*done) {
         return;
       } else {

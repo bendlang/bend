@@ -1,0 +1,92 @@
+# gfx (gfx_window_command_keys): keys with Command on the Mac. Each step
+# feeds the window's own handlers (window_command_keys.c) and compares the
+# Key events of the next 8 frames:
+# - a d let go while Command is held comes up;
+# - Command, held as another window took the keys and let go there, goes
+#   down again when pressed after;
+# - a v sent by another program, with Command only in its flags, comes
+#   between Command's down and up.
+# X11 and a machine with no display print True for each.
+import Base
+
+def feed(window: Window, step: U32) -> IO(Window & U32):
+  import "./window_command_keys.c"
+  import "./window_command_keys.js"
+
+def line(e: Event) -> String:
+  match e:
+    case Key{code, down}:
+      U32.show(code) ++ Bool.pick(String, down, "+ ", "- ")
+    case _:
+      ""
+
+def lines(events: List<Event>, got: String) -> String:
+  match events:
+    case Nil{}:
+      got
+    case e <> rest:
+      lines(rest, got ++ line(e))
+
+# The lines step gives; none where feed does nothing (X11 answers 0).
+def want(mac: U32, step: U32) -> String:
+  match mac step:
+    case 0 _:
+      ""
+    case _ 0:
+      "65591+ 100+ 100- 65591- "
+    case _ 1:
+      "65591+ 65591- 65591+ 97+ 97- 65591- "
+    case _ _:
+      "65591+ 118+ 65591- 118- "
+
+def seen(
+  f: Window & Image & List<Event>, got: String,
+  rest: Window -> String -> IO(Unit)
+) -> IO(Unit):
+  (window, image, events) = f
+  rest(window, lines(events, got))
+
+def watch(
+  fuel: Nat, window: Window, got: String, rest: Window -> String -> IO(Unit)
+) -> IO(Unit):
+  match fuel:
+    case 0n:
+      rest(window, got)
+    case 1n+m:
+      do IO<Unit>:
+        f : Window & Image & List<Event> <- Window.frame(window, Pix{0})
+        seen(f, got, w => g => watch(m, w, g, rest))
+
+def check(
+  fed: Window & U32, +step: U32, rest: Window -> IO(Unit)
+) -> IO(Unit):
+  (window, mac) = fed
+  watch(8n, window, "", w => got => do IO<Unit>:
+    IO.print(Bool.show(String.eq(got, want(mac, step))))
+    rest(w))
+
+def try(window: Window, +step: U32, rest: Window -> IO(Unit)) -> IO(Unit):
+  do IO<Unit>:
+    fed : Window & U32 <- feed(window, step)
+    check(fed, step, rest)
+
+def opened(result: Result<&1, &1, U32 & String, Window>) -> IO(Unit):
+  match result:
+    case Done{window}:
+      watch(8n, window, "", w => got => try(w, 0, w0 => try(w0, 1, w1 =>
+        try(w1, 2, w2 => Window.close(w2)))))
+    case Fail{(+code, message)}:
+      +none = Bool.show(U32.is_eq(code, 45) || U32.is_eq(code, 95))
+      do IO<Unit>:
+        IO.print(none)
+        IO.print(none)
+        IO.print(none)
+
+def main() -> IO(Unit):
+  do IO<Unit>:
+    result : Result<&1, &1, U32 & String, Window> <- Window.open("Bend", 64, 48)
+    opened(result)
+
+#|True
+#|True
+#|True
