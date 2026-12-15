@@ -1,8 +1,10 @@
 # io (io_zone): the computer's time zone by name. TZ, when set, is the
-# process's zone: a name is answered as it is (with or without the ":" or the
-# path to the zoneinfo folder in front), and a rule, which has no name, is
-# Fail. With TZ unset the answer is the machine's own zone, so the test
-# prints only that there is one.
+# process's zone: a name the system holds is answered as it is (with or
+# without the ":" in front), the path of a zone's file gives its name, and
+# the rest is Fail: a rule, which has no name, a zone the system does not
+# hold, a folder, a path outside zoneinfo. With TZ unset the answer is the
+# machine's own zone, whatever it is: the test prints only that an empty TZ
+# and one naming /etc/localtime say the same.
 import Base
 
 def put_tz(value: String) -> IO(Unit):
@@ -47,6 +49,43 @@ def try(tag, value, show):
     r : Result<&1, &1, (U32 & String), String> <- IO.zone()
     report(tag, show, r)
 
+law key:
+  for r : Result<&1, &1, (U32 & String), String>
+  String
+
+def key(r):
+  match r:
+    case Done{value}:
+      String.append("+", value)
+    case Fail{error}:
+      (code, message) = error
+      "none"
+
+law same:
+  for tag : String
+  for eq  : Bool
+  IO(Unit)
+
+def same(tag, eq):
+  match eq:
+    case True{}:
+      IO.print(String.append(tag, "=system"))
+    case False{}:
+      IO.print(String.append(tag, "=differs"))
+
+law system:
+  for tag   : String
+  for value : String
+  IO(Unit)
+
+def system(tag, value):
+  do IO<Unit>:
+    a : Unit <- put_tz("-")
+    b : Result<&1, &1, (U32 & String), String> <- IO.zone()
+    c : Unit <- put_tz(value)
+    d : Result<&1, &1, (U32 & String), String> <- IO.zone()
+    same(tag, String.eq(key(b), key(d)))
+
 law main:
   IO(U32)
 
@@ -55,16 +94,26 @@ def main():
     a : Unit <- try("name", "America/Sao_Paulo", True{})
     b : Unit <- try("colon", ":Asia/Kolkata", True{})
     c : Unit <- try("path", "/usr/share/zoneinfo/Europe/Lisbon", True{})
-    d : Unit <- try("rule", "<-03>3", False{})
-    e : Unit <- try("elsewhere", "/tmp/zone", False{})
-    f : Unit <- try("empty", "", False{})
-    g : Unit <- try("system", "-", False{})
+    d : Unit <- try("slashes", "/usr/share/zoneinfo//Europe/Lisbon", True{})
+    e : Unit <- try("rule", "<-03>3", False{})
+    f : Unit <- try("plain rule", "UTC0", False{})
+    g : Unit <- try("unknown", "Nowhere/Land", False{})
+    h : Unit <- try("folder", "America", False{})
+    i : Unit <- try("trailing", "America/Sao_Paulo/", False{})
+    j : Unit <- try("elsewhere", "/tmp/zone", False{})
+    k : Unit <- system("empty", "")
+    l : Unit <- system("localtime", ":/etc/localtime")
     return 0
 
 #|name=America/Sao_Paulo
 #|colon=Asia/Kolkata
 #|path=Europe/Lisbon
+#|slashes=Europe/Lisbon
 #|rule=none
+#|plain rule=none
+#|unknown=none
+#|folder=none
+#|trailing=none
 #|elsewhere=none
-#|empty=none
-#|system=named
+#|empty=system
+#|localtime=system
