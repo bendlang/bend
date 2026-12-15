@@ -1,10 +1,10 @@
 # io (io_zone): the computer's time zone by name. TZ, when set, is the
-# process's zone: a name the system holds is answered as it is (with or
-# without the ":" in front), the path of a zone's file gives its name, and
-# the rest is Fail: a rule, which has no name, a zone the system does not
-# hold, a folder, a path outside zoneinfo. With TZ unset the answer is the
-# machine's own zone, whatever it is: the test prints only that an empty TZ
-# and one naming /etc/localtime say the same.
+# process's zone: a name the system holds is answered (with or without the
+# ":" in front), the path of a zone's file gives its name, and the rest is
+# Fail: a rule, which has no name, a zone the system does not hold, a file
+# that is no zone's, a folder, a path outside zoneinfo, nothing. With TZ
+# unset the answer is the machine's own zone, whatever it is: the test
+# prints only that a TZ naming /etc/localtime says the same.
 import Base
 
 def put_tz(value: String) -> IO(Unit):
@@ -99,9 +99,10 @@ def main():
     f : Unit <- try("plain rule", "UTC0", False{})
     g : Unit <- try("unknown", "Nowhere/Land", False{})
     h : Unit <- try("folder", "America", False{})
+    m : Unit <- try("other file", "leapseconds", False{})
     i : Unit <- try("trailing", "America/Sao_Paulo/", False{})
     j : Unit <- try("elsewhere", "/tmp/zone", False{})
-    k : Unit <- system("empty", "")
+    k : Unit <- try("empty", "", False{})
     l : Unit <- system("localtime", ":/etc/localtime")
     return 0
 
@@ -113,7 +114,8 @@ def main():
 #|plain rule=none
 #|unknown=none
 #|folder=none
+#|other file=none
 #|trailing=none
 #|elsewhere=none
-#|empty=system
+#|empty=none
 #|localtime=system

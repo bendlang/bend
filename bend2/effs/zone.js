@@ -8,29 +8,24 @@ function io_zone_named(s) {
   return /^[A-Za-z0-9_+-]+(\/[A-Za-z0-9_+-]+)*$/.test(s);
 }
 
-function io_zone_is(fs, path) {
-  try {
-    return fs.statSync(path).isFile();
-  } catch (_) {
-    return false;
-  }
-}
-
+// realpathSync.native spells the path as the folder does, as realpath(3).
 function io_zone_path(fs, path) {
-  let real;
+  let real, file;
+  const magic = Buffer.alloc(4);
   try {
-    real = fs.realpathSync(path);
+    real = fs.realpathSync.native(path);
+    file = fs.openSync(real, "r");
+    fs.readSync(file, magic, 0, 4, 0);
   } catch (_) {
     return null;
+  } finally {
+    if (file !== undefined) {
+      fs.closeSync(file);
+    }
   }
-  const z    = real.indexOf("/zoneinfo");
-  const cut  = z < 0 ? -1 : real.indexOf("/", z + 1);
-  const name = cut < 0 ? "" : real.slice(cut + 1);
-  return io_zone_is(fs, real) && io_zone_named(name) ? name : null;
-}
-
-function io_zone_file(fs, name) {
-  return io_zone_named(name) && io_zone_is(fs, "/usr/share/zoneinfo/" + name)
+  const z    = real.lastIndexOf("/zoneinfo/");
+  const name = z < 0 ? "" : real.slice(z + 10);
+  return magic.toString("latin1") === "TZif" && io_zone_named(name)
     ? name : null;
 }
 
@@ -39,14 +34,15 @@ function io_zone_now() {
     const name = Intl.DateTimeFormat().resolvedOptions().timeZone ?? "";
     return io_zone_named(name) ? name : null;
   }
-  const fs = require("fs");
-  // An empty TZ is an unset one: Bun cannot tell them apart.
-  let tz  = process.env.TZ ?? "";
+  const fs  = require("fs");
+  const dir = process.env.TZDIR ?? "/usr/share/zoneinfo";
+  // Bun reads an empty TZ as undefined, and lists it only when it is set.
+  let tz  = Object.keys(process.env).includes("TZ") ? process.env.TZ ?? "" : null;
   let got = null;
-  if (tz.startsWith(":")) {
+  if (tz !== null && tz.startsWith(":")) {
     tz = tz.slice(1);
   }
-  if (tz === "" || tz === "/etc/localtime") {
+  if (tz === null || tz === "/etc/localtime") {
     got = io_zone_path(fs, "/etc/localtime");
     tz  = "";
     if (got === null) {
@@ -56,8 +52,12 @@ function io_zone_now() {
       }
     }
   }
-  return got ?? (tz.startsWith("/") ? io_zone_path(fs, tz)
-    : io_zone_file(fs, tz));
+  if (got === null && tz.startsWith("/")) {
+    got = io_zone_path(fs, tz);
+  } else if (got === null && io_zone_named(tz)) {
+    got = io_zone_path(fs, dir + "/" + tz);
+  }
+  return got;
 }
 
 function io_zone() {

@@ -219,10 +219,11 @@ def IO.get_env(name: String) -> IO(Result<&1, &1, U32 & String, String>):
   import "./effs/get_env.js"
 
 # The computer's time zone by its name in the tz database ("America/Sao_Paulo"):
-# TZ when it is set and not empty (a name, or the path of a zone's file), the
-# system's own otherwise. Fail (ENOENT) when there is no name to give: TZ holds a rule
-# ("<-03>3", "UTC0") or a zone the system does not hold, or the system does
-# not say. In a browser, the name is the one Intl gives.
+# TZ when it is set (a name, or the path of a zone's file), the system's own
+# otherwise, spelled as the system's zone folder spells it. Fail (ENOENT)
+# when there is no name to give: TZ is empty, holds a rule ("<-03>3", "UTC0")
+# or a zone the system does not hold, or the system does not say. In a
+# browser, the name is the one Intl gives.
 def IO.zone() -> IO(Result<&1, &1, U32 & String, String>):
   import "./effs/zone.c"
   import "./effs/zone.js"

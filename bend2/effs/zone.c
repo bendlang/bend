@@ -2,9 +2,6 @@
 // ==
 
 #include <limits.h>
-#include <sys/stat.h>
-
-#define IO_ZONES "/usr/share/zoneinfo/"
 
 // A zone's name: parts of letters, digits, "_", "-" and "+", with one "/"
 // between them. A rule such as "<-03>3" is not one.
@@ -20,47 +17,44 @@ static bool io_zone_named(const char* s) {
   return *s != '\0';
 }
 
-static bool io_zone_is(const char* path) {
-  struct stat st;
-  return stat(path, &st) == 0 && S_ISREG(st.st_mode);
-}
-
-// The name a zone file's path gives: what follows the zoneinfo folder of
-// the file the path leads to, links followed (/etc/localtime is a link to
-// its zone's file). NULL when it leads to no file, or to one outside a
+// The name a zone file's path gives: what follows the last zoneinfo folder
+// of the file the path leads to, links followed (/etc/localtime is a link
+// to its zone's file) and spelled as the folder spells it. NULL when the
+// path leads to no zone file ("TZif" opens one), or to one outside a
 // zoneinfo folder.
 static const char* io_zone_path(const char* path, char* buf) {
-  if (realpath(path, buf) == NULL || !io_zone_is(buf)) {
-    return NULL;
+  char  magic[4] = { 0 };
+  FILE* file     = realpath(path, buf) != NULL ? fopen(buf, "rb") : NULL;
+  if (file != NULL) {
+    if (fread(magic, 1, 4, file) != 4) {
+      magic[0] = '\0';
+    }
+    fclose(file);
   }
-  const char* z = strstr(buf, "/zoneinfo");
-  const char* s = z != NULL ? strchr(z + 1, '/') : NULL;
-  return s != NULL && io_zone_named(s + 1) ? s + 1 : NULL;
+  const char* s = NULL;
+  if (memcmp(magic, "TZif", 4) == 0) {
+    for (const char* z = buf; (z = strstr(z, "/zoneinfo/")) != NULL; z += 1) {
+      s = z + 10;
+    }
+  }
+  return s != NULL && io_zone_named(s) ? s : NULL;
 }
 
-// A name is one only when the system holds its zone: "UTC0" and "BRT3"
-// read as names and are rules.
-static const char* io_zone_file(const char* name, char* buf) {
-  if (!io_zone_named(name) || strlen(name) >= PATH_MAX - sizeof IO_ZONES) {
-    return NULL;
-  }
-  strcpy(buf, IO_ZONES);
-  strcat(buf, name);
-  return io_zone_is(buf) ? name : NULL;
-}
-
-// TZ, when set, is the process's zone: a name, or the path of a zone's
-// file. Unset or empty (or naming /etc/localtime, which says the same), the
+// TZ, when set, is the process's zone: the path of a zone's file, or a
+// name, which is one only when the zone folder ($TZDIR, or
+// /usr/share/zoneinfo) holds its file: "UTC0" and "BRT3" read as names and
+// are rules. Unset (or naming /etc/localtime, which says the same), the
 // system's zone is where /etc/localtime points; a system that keeps a copy
 // there names the zone in /etc/timezone.
 Term io_zone_run(Env e, Term* f, IoWork* w) {
-  char        buf[PATH_MAX], name[256];
+  char        buf[PATH_MAX], full[PATH_MAX], name[256];
+  const char* dir = getenv("TZDIR");
   const char* tz  = getenv("TZ");
   const char* got = NULL;
   if (tz != NULL && *tz == ':') {
     tz += 1;
   }
-  if (tz == NULL || *tz == '\0' || strcmp(tz, "/etc/localtime") == 0) {
+  if (tz == NULL || strcmp(tz, "/etc/localtime") == 0) {
     got = io_zone_path("/etc/localtime", buf);
     tz  = "";
     FILE* file = got == NULL ? fopen("/etc/timezone", "r") : NULL;
@@ -72,8 +66,11 @@ Term io_zone_run(Env e, Term* f, IoWork* w) {
       fclose(file);
     }
   }
-  if (got == NULL) {
-    got = *tz == '/' ? io_zone_path(tz, buf) : io_zone_file(tz, buf);
+  if (got == NULL && *tz == '/') {
+    got = io_zone_path(tz, buf);
+  } else if (got == NULL && io_zone_named(tz) && snprintf(full, sizeof full,
+    "%s/%s", dir != NULL ? dir : "/usr/share/zoneinfo", tz) < (int)sizeof full) {
+    got = io_zone_path(full, buf);
   }
   return got == NULL ? io_fail(e, ENOENT, NULL)
     : io_done(e, io_str(e, got, strlen(got)));
