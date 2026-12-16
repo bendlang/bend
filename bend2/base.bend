@@ -2970,6 +2970,65 @@ def Array.get.at(-T: Data, i: U32, an: Array<T> & U32) -> Array<T> & T:
 def Array.get(-T: Data, a: Array<T>, +i: U32) -> Array<T> & T:
   Array.get.at(T, i, Array.size(T, a))
 
+def Array.find_byte.step(i: U32, b: U32, r: Array<U32> & U32) -> Array<U32> & Bool:
+  (a, w) = r
+  shift = U32.to_nat(U32.shln(U32.and(i, 3), 3n))
+  (a, U32.is_eq(U32.and(U32.shrn(w, shift), 255), b))
+
+def Array.find_byte.go(
+  n: Nat, +i: U32, +to: U32, +b: U32, r: Array<U32> & Bool
+) -> Array<U32> & U32:
+  match n r:
+    case _ Tuple{a, True{}}:
+      (a, U32.sub(i, 1))
+    case 0n Tuple{a, False{}}:
+      (a, to)
+    case 1n+p Tuple{a, False{}}:
+      Array.find_byte.go(p, U32.inc(i), to, b,
+        Array.find_byte.step(i, b, a[(i >> 2n : U32)]))
+
+def Array.find_byte.at(+from: U32, +to: U32, b: U32, r: Array<U32> & U32) ->
+  Array<U32> & U32:
+  (a, size) = r
+  end = Nat.min(U32.to_nat(to), Nat.mul(4n, U32.to_nat(size)))
+  Array.find_byte.go(Nat.sub(end, U32.to_nat(from)), from, to, b, (a, False{}))
+
+# The first byte equal to b in [from, to), low byte first in each word.
+# Stop at capacity, never wrap. Return to on a miss (including b > 255).
+def Array.find_byte(a: Array<U32>, +from: U32, +to: U32, +b: U32) -> Array<U32> & U32:
+  Array.find_byte.at(from, to, b, Array.size(U32, a))
+
+def Array.eq_range.step(x: Array<U32> & U32, y: Array<U32> & U32) ->
+  Array<U32> & Array<U32> & Bool:
+  (a, u) = x
+  (b, v) = y
+  (a, b, U32.is_eq(u, v))
+
+def Array.eq_range.go(n: Nat, +i: U32, r: Array<U32> & Array<U32> & Bool) ->
+  Array<U32> & Array<U32> & Bool:
+  match n r:
+    case 0n st:
+      st
+    case 1n+p Tuple{a, Tuple{b, False{}}}:
+      (a, b, False{})
+    case 1n+p Tuple{a, Tuple{b, True{}}}:
+      Array.eq_range.go(p, U32.inc(i), Array.eq_range.step(a[i], b[i]))
+
+def Array.eq_range.at(
+  +from: U32, +n: U32, x: Array<U32> & U32, y: Array<U32> & U32
+) -> Array<U32> & Array<U32> & Bool:
+  (a, u) = x
+  (b, v) = y
+  +size = U32.min(u, v)
+  fits = U32.is_le(from, size) && U32.is_le(n, U32.sub(size, from))
+  Array.eq_range.go(U32.to_nat(n), from, (a, b, U32.is_zero(n) || fits))
+
+# Equal words in [from, from + n). Empty ranges are equal; a nonempty
+# range must fit in both arrays, without wrapping.
+def Array.eq_range(a: Array<U32>, b: Array<U32>, +from: U32, +n: U32) ->
+  Array<U32> & Array<U32> & Bool:
+  Array.eq_range.at(from, n, Array.size(U32, a), Array.size(U32, b))
+
 # A read at an index the caller promises is below the block's capacity: it
 # skips the wrap mask. @unsafe, like Array.fork; only reads.
 @unsafe

@@ -52,6 +52,18 @@ type Spine = {
 
 type HTerm = Bend.HTerm;
 
+type MaybeTerm = HTerm | null;
+
+type Adt = Of<"ADT">;
+
+type Ctor = Of<"Ctr">;
+
+type Lam = Of<"Lam">;
+
+type Probe = Of<"Var">;
+
+type Let = Of<"Let">;
+
 type Name = Bend.Name;
 
 type File = ReturnType<typeof file_new>;
@@ -60,7 +72,7 @@ type Scope = {
   seg: Seg;
   fresh: Map<string, number>;
   spares: Spare[];
-  uses: Map<Of<"Var">, Bind>;
+  uses: Map<Probe, Bind>;
   rest: HTerm[];
   def: Name;
   fuel: { n: number };
@@ -68,24 +80,24 @@ type Scope = {
 
 type Spare = { cls: number; name: string; taken: boolean };
 
-type Native = Record<Name, { intr: string; elim?: string[]; cond?: string }>;
+type Native = Record<Name, [intr: string, cond?: string, fields?: string[]]>;
 
 type Of<K> = Extract<HTerm, { $: K }>;
 
 type Row = [HTerm, number, number, number];
 
-type Open = { ps: Of<"Var">[]; b: HTerm };
+type Open = { ps: Probe[]; b: HTerm };
 
 type Cell = number | boolean;
 
-type Intr = { C?: string | string[] | null; JS?: string };
+type Intr = [C: string | string[] | null | undefined, JS?: string];
 
 type Dom = [Bend.Quant, Name, HTerm];
 
 type Unit = { name: string; segs: Seg[]; n: number; lent: Set<string>;
   lends: [string, string][]; clos: Set<string>; emit: () => void };
 
-type Fun = { n: number; h: HTerm | null; live: Dom[]; lays: Lay[]; ret: Lay };
+type Fun = { n: number; h: MaybeTerm; live: Dom[]; lays: Lay[]; ret: Lay };
 
 // Constants
 // =========
@@ -130,7 +142,7 @@ const ERRS = ("|*|*|out of memory: run again with a bigger span, as in"
 // Operations
 // ----------
 
-// Array operations have no C text: arr_op lays them out by element.
+// Each op is [C, JS]. A null C uses the element layout in arr_op.
 
 const CMPS = "is_eq:==:=== is_ne:!=:!== is_lt:< is_le:<= is_gt:> is_ge:>=";
 
@@ -140,131 +152,105 @@ const OPERATIONS: Record<string, Intr> = Object.setPrototypeOf({
   ...tpl_ops("U32.", "add:+ sub:- and:& or:| xor:^",
     "U32_BIN($0, $o, $1)", "(($0 $o $1) >>> 0)"),
   ...tpl_ops("U32.", CMPS, "U32_BIN($0, $o, $1)", "($0 $o $1)"),
-  "U32.mul": { C: "U32_BIN($0, *, $1)", JS: "(Math.imul($0, $1) >>> 0)" },
+  "U32.mul": ["U32_BIN($0, *, $1)", "(Math.imul($0, $1) >>> 0)"],
   // C only: intr_of skips an op with no JS, so JS runs Base's
-  "U32.pow": { C: "u32_pow($0, $1)" },
-  "U32.log2": { C: "(31 - clz((u32)$0 | 1))" },
-  "U32.popcount": { C: "popcount((u32)$0)" },
-  "Map.msb.u": { C: "map_msb_u($0, $1)" },
-  "Map.bit": { C: ["$0", "map_bit(e, $0, $1)"] },
-  "U32.div": {
-    C:  "((u32)($1) == 0 ? 0 : (u64)U32_QUO((u32)($0), (u32)($1)))",
-    JS: "($1 === 0 ? 0 : ($0 / $1) >>> 0)",
-  },
-  "U32.mod": {
-    C:  "((u32)($1) == 0 ? $0 : U32_BIN($0, -,"
-      + " U32_QUO((u32)($0), (u32)($1)) * $1))",
-    JS: "($1 === 0 ? $0 : $0 % $1)",
-  },
+  "U32.pow": ["u32_pow($0, $1)"],
+  "U32.log2": ["(31 - clz((u32)$0 | 1))"],
+  "U32.popcount": ["popcount((u32)$0)"],
+  "Map.msb.u": ["map_msb_u($0, $1)"],
+  "Map.bit": [["$0", "map_bit(e, $0, $1)"]],
+  "U32.div": ["((u32)($1) == 0 ? 0 : (u64)U32_QUO((u32)($0), (u32)($1)))",
+    "($1 === 0 ? 0 : ($0 / $1) >>> 0)"],
+  "U32.mod": ["((u32)($1) == 0 ? $0 : U32_BIN($0, -,"
+    + " U32_QUO((u32)($0), (u32)($1)) * $1))", "($1 === 0 ? $0 : $0 % $1)"],
   ...tpl_ops("U32.", "inc:+ shl:<< shr:>>:>>>", "U32_BIN($0, $o, 1)",
     "(($0 $o 1) >>> 0)"),
   ...tpl_ops("U32.", "shln:<< shrn:>>:>>>",
     "($1 >= 32 ? 0 : U32_BIN($0, $o, $1))",
     "($1 >= 32 ? 0 : ($0 $o $1) >>> 0)"),
-  "U32.not": { C: "((u64)~(u32)($0))", JS: "(~$0 >>> 0)" },
-  "U32.is_zero": { C: "U32_BIN($0, ==, 0)", JS: "($0 === 0)" },
-  "U32.cmp": {
-    C:  "(U32_BIN($0, >, $1) + U32_BIN($0, >=, $1))",
-    JS: "cmp_new($0, $1)",
-  },
+  "U32.not": ["((u64)~(u32)($0))", "(~$0 >>> 0)"],
+  "U32.is_zero": ["U32_BIN($0, ==, 0)", "($0 === 0)"],
+  "U32.cmp": ["(U32_BIN($0, >, $1) + U32_BIN($0, >=, $1))", "cmp_new($0, $1)"],
   ...tpl_ops("", "U32.to_f32:(u32):>>>0 F32.from_nat::",
     "f32_rewrap((f32)$o($0))", "Math.fround($0 $o)"),
   ...tpl_ops("U32.", "to_nat:: from_nat:(u32):>>>0",
     "((u64)$o($0))", "($0 $o)"),
   ...tpl_ops("F32.", "add:+ sub:- mul:* div:/",
     "f32_rewrap(f32_unbox($0) $o f32_unbox($1))", "Math.fround($0 $o $1)"),
-  "F32.neg": { C: "f32_rewrap(-f32_unbox($0))", JS: "(-$0)" },
+  "F32.neg": ["f32_rewrap(-f32_unbox($0))", "(-$0)"],
   ...tpl_ops("F32.", CMPS, "((u64)(f32_unbox($0) $o f32_unbox($1)))",
     "($0 $o $1)"),
   ...tpl_ops("F32.", "sqrt exp log log2 log10 sin cos tan asin acos atan"
     + " sinh cosh tanh floor ceil trunc abs:fabs:abs",
     "f32_rewrap((f32)$o(f32_unbox($0)))", "Math.fround(Math.$o($0))"),
-  ...tpl_ops("F32.", "atan2",
-    "f32_rewrap((f32)$o(f32_unbox($0), f32_unbox($1)))",
-    "Math.fround(Math.$o($0, $1))"),
+  "F32.atan2": ["f32_rewrap((f32)atan2(f32_unbox($0), f32_unbox($1)))",
+    "Math.fround(Math.atan2($0, $1))"],
   // IEEE's pow(1, y) and pow(-1, inf) are 1; JS's Math.pow says NaN
-  "F32.pow": {
-    C:  "f32_rewrap((f32)pow(f32_unbox($0), f32_unbox($1)))",
-    JS: "($0 === 1 || $0 === -1 && Math.abs($1) === Infinity ? 1"
-      + " : Math.fround(Math.pow($0, $1)))",
-  },
-  "F32.mod": {
-    C:  "f32_rewrap((f32)fmod(f32_unbox($0), f32_unbox($1)))",
-    JS: "Math.fround($0 % $1)",
-  },
-  "F32.to_u32": {
-    C:  "f32_to_u32($0)",
-    JS: "($0 >= 1 && $0 < 4294967296 ? Math.floor($0) : 0)",
-  },
-  "F32.bits": { C: "$0", JS: "f32_bits($0)" },
+  "F32.pow": ["f32_rewrap((f32)pow(f32_unbox($0), f32_unbox($1)))",
+    "($0 === 1 || $0 === -1 && Math.abs($1) === Infinity ? 1"
+    + " : Math.fround(Math.pow($0, $1)))"],
+  "F32.mod": ["f32_rewrap((f32)fmod(f32_unbox($0), f32_unbox($1)))",
+    "Math.fround($0 % $1)"],
+  "F32.to_u32": ["f32_to_u32($0)",
+    "($0 >= 1 && $0 < 4294967296 ? Math.floor($0) : 0)"],
+  "F32.bits": ["$0", "f32_bits($0)"],
   ...tpl_ops("F32.", "show read", "f32_$o(e, $0)", "f32_$o($0)"),
   ...tpl_ops("Nat.", "add:$1 double:$0", "nat_chk(e, $0 + $o)",
     "nat_chk($0 + $o)"),
-  "Nat.mul": { C: "nat_mul(e, $0, $1)", JS: "nat_chk($0 * $1)" },
-  "Nat.cmp": { C: "(($0 > $1) + ($0 >= $1))", JS: "cmp_new($0, $1)" },
+  "Nat.mul": ["nat_mul(e, $0, $1)", "nat_chk($0 * $1)"],
+  "Nat.cmp": ["(($0 > $1) + ($0 >= $1))", "cmp_new($0, $1)"],
   ...tpl_ops("Nat.", "sub", "($0 < $1 ? 0 : $0 - $1)"),
   ...tpl_ops("Nat.", "is_lt", "($0 < $1)"),
   ...tpl_ops("Nat.", "min:< max:>", "($0 $o $1 ? $0 : $1)"),
-  "Nat.divmod": {
-    C:  ["($1 == 0 ? 0 : $0 / $1)", "($1 == 0 ? $0 : $0 % $1)"],
-    JS: "nat_divmod($0, $1)",
-  },
+  "Nat.divmod": [["($1 == 0 ? 0 : $0 / $1)", "($1 == 0 ? $0 : $0 % $1)"],
+    "nat_divmod($0, $1)"],
   ...tpl_ops("Bool.", "or:|:|| xor:^:!==", "(($0) $o ($1))", "($0 $o $1)"),
-  "String.append": { JS: "($0 + $1)" },
-  "String.contains": { JS: "string_contains($0, $1)" },
-  "String.eq": { JS: "($0 === $1)" },
-  "String.length": { JS: "[...str_out($0)].length" },
-  ...Object.fromEntries(Object.entries({
-    new: "array_new($0, $1, $2)", set: `(${AT} = $2, $0)`,
-    get: `tup_new($0, ${AT})`,
-    get_unchecked: "tup_new($0, $0[$1])",
-    swap: "array_swap($0, $1, $2)",
-    size: "tup_new($0, $0.length)",
-  }).map(([k, JS]) => ["Array." + k, { C: null, JS }])),
-  "Array.clone": {
-    C:  ["$0", "blk_copy(e, $0)"],
-    JS: "tup_new($0, $0.slice())",
-  },
+  "String.append": [undefined, "($0 + $1)"],
+  "String.contains": [undefined, "string_contains($0, $1)"],
+  "String.eq": [undefined, "($0 === $1)"],
+  "String.length": [undefined, "[...str_out($0)].length"],
+  "Array.new": [null, "array_new($0, $1, $2, $3)"],
+  "Array.set": [null, `(${AT} = $2, $0)`],
+  "Array.get": [null, `tup_new($0, ${AT})`],
+  "Array.get_unchecked": [null, "tup_new($0, $0[$1])"],
+  "Array.swap": [null, "array_swap($0, $1, $2)"],
+  "Array.size": [null, "tup_new($0, $0.length)"],
+  "Array.clone": [["$0", "blk_copy(e, $0)"], "tup_new($0, $0.slice())"],
+  "Array.find_byte": [["$0", "blk_find(e.mem, $0, $1, $2, $3)"],
+    "tup_new($0, array_find($0, $1, $2, $3))"],
+  "Array.eq_range": [["$0", "$1", "blk_equal(e.mem, $0, $1, $2, $3)"],
+    "tup_new($0, tup_new($1, array_equal($0, $1, $2, $3)))"],
   ...Object.fromEntries(Object.entries({
     add: "($o + $2) >>> 0", min: "Math.min($o, $2)", max: "Math.max($o, $2)",
     and: "($o & $2) >>> 0", or: "($o | $2) >>> 0", xor: "($o ^ $2) >>> 0",
     exch: "$2", cmpx: "$o === $2 ? $3 : $o", fadd: "Math.fround($o + $2)",
-  }).map(([k, js]) => ["Array.atomic." + k.replace("cmpx", "cas"), {
-    C:  ["$0", "a32_" + k + "(blk_ptr(e.mem, blk_loc(e.mem, $0),"
-      + " blk_at($0, $1, 0)), (u32)$2" + (k === "cmpx" ? ", (u32)$3)" : ")")],
-    JS: `array_swap($0, $1, ${js.replaceAll("$o", AT)})`,
-  }])),
+  }).map(([k, js]) => ["Array.atomic." + k.replace("cmpx", "cas"), [
+    ["$0", `a32_${k}(blk_ptr(e.mem, blk_loc(e.mem, $0), blk_at($0, $1, 0)),`
+      + ` (u32)$2${k === "cmpx" ? ", (u32)$3" : ""})`],
+    `array_swap($0, $1, ${js.replaceAll("$o", AT)})`,
+  ]])),
 }, null);
 
 // Optimized
 // ---------
 
-// Per native constructor: builder, field readers, test. The runtime lays
+// Per native constructor: builder, test, field readers. The runtime lays
 // out RUNTIME_ADTS; OWNED are Base names the compiler encodes, Base's alone.
 
 const OPTIMIZED: Record<Name, Native> = Object.setPrototypeOf({
-  Bool: {
-    False: { intr: "false", cond: "!$0" },
-    True: { intr: "true", cond: "$0" },
-  },
-  U32: { U32: { intr: "word_to_u32($0)" } },
-  F32: { F32: { intr: "f32_from_bits(word_to_u32($0))" } },
-  Char: { Chr: { intr: "char_new($0)", elim: ["char_code($0)"] } },
+  Bool: { False: ["false", "!$0"], True: ["true", "$0"] },
+  U32: { U32: ["word_to_u32($0)"] },
+  F32: { F32: ["f32_from_bits(word_to_u32($0))"] },
+  Char: { Chr: ["char_new($0)", "", ["char_code($0)"]] },
   Array: {
-    ALeaf: { intr: "[$0]", elim: ["$0[0]"], cond: "$0.length === 1" },
-    ANode: {
-      intr: "array_node($0, $1)",
-      elim: ["$0.slice(0, $0.length >> 1)", "$0.slice($0.length >> 1)"],
-      cond: "$0.length !== 1",
-    },
+    ALeaf: ["[$0]", "$0.length === 1", ["$0[0]"]],
+    ANode: ["array_node($0, $1)", "$0.length !== 1",
+      ["$0.slice(0, $0.length >> 1)", "$0.slice($0.length >> 1)"]],
   },
   String: {
-    SNil: { intr: "\"\"", cond: "$0 === \"\"" },
-    SCon: {
-      intr: "($0 + $1)",
-      elim: ["$0.slice(0, char_len($0))", "$0.slice(char_len($0))"],
-      cond: "$0 !== \"\"",
-    },
+    SNil: ['""', '$0 === ""'],
+    SCon: ["($0 + $1)", '$0 !== ""',
+      ["$0.slice(0, char_len($0))", "$0.slice(char_len($0))"]],
   },
 } satisfies Record<Name, Native>, null);
 
@@ -296,7 +282,7 @@ let FL: File;
 // Name
 // ====
 
-function name_clean(k: string): string {
+function name_clean(k: string) {
   return k.replace(/[^A-Za-z0-9_]/g, "_");
 }
 
@@ -321,7 +307,7 @@ function name_id(pre: string, k: string): string {
   });
 }
 
-function cid_mac(k: string): string {
+function cid_mac(k: string) {
   return name_id("CID_", k);
 }
 
@@ -339,11 +325,11 @@ function char_new(c: number): string {
 // Tpl
 // ===
 
-function tpl(t: string, xs: string[]): string {
+function tpl(t: string, xs: string[]) {
   return t.replace(/\$(\d)/g, (_, i) => xs[i]);
 }
 
-function nat_peel(t: HTerm, step = (s: HTerm) => s): [HTerm | null, number] {
+function nat_peel(t: HTerm, step = (s: HTerm) => s): [MaybeTerm, number] {
   let s = Bend.term_strip(step(t));
   let n = 0;
   for (; s.$ === "Ctr" && s.k === "Succ"; n++) {
@@ -356,8 +342,8 @@ function nat_peel(t: HTerm, step = (s: HTerm) => s): [HTerm | null, number] {
 // Probe
 // =====
 
-function probe(k: Name): Of<"Var"> {
-  const p = Bend.Var(k, PROBES.length) as Of<"Var">;
+function probe(k: Name): Probe {
+  const p = Bend.Var(k, PROBES.length) as Probe;
   PROBES.push(p);
   return p;
 }
@@ -367,9 +353,7 @@ function term_same(a: HTerm, b: HTerm, d = 1 << 29): boolean {
   const y = Bend.term_strip(b) as any;
   const key = (t: HTerm) => JSON.stringify(Bend.term_lower(t, d), (k, v) =>
     k === "s" ? undefined : v?.$ === "Ann" ? Bend.term_strip(v) : v);
-  if (x === y || x.$ !== y.$) {
-    return x === y;
-  }
+  if (x === y || x.$ !== y.$) return x === y;
   if (x.$ === "Lam") {
     const v: HTerm = Bend.Var(x.k, d);
     return x.k === y.k && x.q?.$ === y.q?.$ && term_same(x.f(v), y.f(v), d + 1);
@@ -381,8 +365,8 @@ function term_same(a: HTerm, b: HTerm, d = 1 << 29): boolean {
       && term_same(x.m, y.m, d) : key(x) === key(y);
 }
 
-function probe_of(t: HTerm): Of<"Var"> {
-  return PROBES[(t as Of<"Var">).i];
+function probe_of(t: HTerm): Probe {
+  return PROBES[(t as Probe).i];
 }
 
 // Graph
@@ -402,7 +386,7 @@ function graph_close<K>(set: Set<K>, edges: K[][]): Set<K> {
 // word. A spine calls its def on as many live arguments as it has
 // parameters, else Clo~apply over the outermost live one.
 
-function lit_call(s: Of<"Lit">): HTerm | null {
+function lit_call(s: Of<"Lit">): MaybeTerm {
   return s.k === "Nat" && s.v > Bend.NAT_LITERAL_MAX
     ? Bend.App(Bend.Ref("U32.to_nat"), Bend.Lit("U32", s.v)) : null;
 }
@@ -413,26 +397,26 @@ function term_force(t: HTerm): HTerm {
     : memo(FL.steps, s.k + s.v, () => lit_call(s) ?? Bend.lit_step(s));
 }
 
-function term_strip(t: HTerm): HTerm {
+function term_strip(t: HTerm) {
   return term_force(Bend.term_strip(t));
 }
 
-function term_open(t: Of<"Lam"> | Of<"Let">): Open {
+function term_open(t: Lam | Let): Open {
   return memo(FL.opens, t, () => {
     const ps = (t.$ === "Lam" ? [t.k] : t.k).map(probe);
     return { ps, b: t.$ === "Lam" ? t.f(ps[0]) : t.f(ps) };
   });
 }
 
-function let_open(ps: Of<"Var">[], vs: HTerm[], b: HTerm,
-  q?: Bend.Quant[]): Of<"Let"> {
+function let_open(ps: Probe[], vs: HTerm[], b: HTerm,
+  q?: Bend.Quant[]): Let {
   const l = Bend.Let(ps.map((p) => p.k), ps.map(() => 0), vs,
-    () => die("a pre-opened let"), undefined, q) as Of<"Let">;
+    () => die("a pre-opened let"), undefined, q) as Let;
   FL.opens.set(l, { ps, b });
   return l;
 }
 
-function let_live(t: Of<"Let">): boolean[] {
+function let_live(t: Let): boolean[] {
   const o = term_open(t);
   return o.ps.map((p) => rest_use([o.b], p) > 0);
 }
@@ -471,7 +455,7 @@ function term_eta(t: HTerm, T: HTerm, n: number): HTerm {
     term_eta(Bend.App(t, y), ty_all(T).B(y), n - 1)), T);
 }
 
-function call_eta(t: HTerm): HTerm | null {
+function call_eta(t: HTerm): MaybeTerm {
   const m = term_spine(t);
   const f = m.t.$ === "Ref" && fun_of(m.t.k);
   return !f || m.args.length >= f.live.length
@@ -495,9 +479,7 @@ function term_kids(t: HTerm): HTerm[] {
 function term_any(t: HTerm, p: (s: HTerm, tail: boolean) => boolean,
   tail = true): boolean {
   const s = term_force(t);
-  if (p(s, tail)) {
-    return true;
-  }
+  if (p(s, tail)) return true;
   const kids = term_kids(s);
   return kids.some((x, i) => term_any(x, p, tail && (s.$
     === "Let" ? i === kids.length - 1 : "Ann Lam Mat Rwt".includes(s.$))));
@@ -520,12 +502,12 @@ function term_uses(tm: HTerm): Bend.PMap<number> {
   });
 }
 
-function rest_use(rest: HTerm[], p: Of<"Var">): number {
+function rest_use(rest: HTerm[], p: Probe): number {
   return rest.reduce((n, r) =>
     n + (Bend.pmap_get(term_uses(r), p.i) ?? 0), 0);
 }
 
-function fun_live(x: HTerm, ty: HTerm | null): boolean {
+function fun_live(x: HTerm, ty: MaybeTerm) {
   return mat_head(x) || x.$ === "Lam" && ty_all(ty).q.$ !== "None";
 }
 
@@ -537,7 +519,7 @@ function flat_call(t: HTerm): boolean {
 // Dom
 // ===
 
-function dom_live([q]: Dom): boolean {
+function dom_live([q]: Dom) {
   return q.$ !== "None";
 }
 
@@ -547,7 +529,7 @@ function dom_live([q]: Dom): boolean {
 function intr_of(k: Name): Intr | undefined {
   const tld = tld_of(k);
   const it = tld?.$ === "Def" && tld.i === undefined && tld.b && OPERATIONS[k];
-  return it && (FL.js ? it.JS : it.C !== undefined) ? it : undefined;
+  return it && it[FL.js ? 1 : 0] !== undefined ? it : undefined;
 }
 
 function op_bare(t: HTerm): boolean {
@@ -559,7 +541,7 @@ function op_bare(t: HTerm): boolean {
 function tpl_ops(pre: string, names: string, C: string, JS = C) {
   return Object.fromEntries(names.split(" ").map((p) => {
     const [k, o = k, jo = o] = p.split(":");
-    return [pre + k, { C: C.replaceAll("$o", o), JS: JS.replaceAll("$o", jo) }];
+    return [pre + k, [C.replaceAll("$o", o), JS.replaceAll("$o", jo)]];
   }));
 }
 
@@ -570,28 +552,28 @@ function tele_unbind(T: HTerm) {
   return memo(FL.teles, T, () => Bend.tele_unbind(FL.book, T));
 }
 
-function tele_fill(T: HTerm, xs: HTerm[]): HTerm {
+function tele_fill(T: HTerm, xs: HTerm[]) {
   return Bend.tele_fill(FL.book, T, xs, Bend.ctx_nil());
 }
 
 // Ty
 // ==
 
-function ty_ann(t: HTerm): HTerm | null {
+function ty_ann(t: HTerm): MaybeTerm {
   const v = term_force(t);
   return v.$ === "Ann" ? v.T : null;
 }
 
-function ty_wnf(ty: HTerm | null): HTerm | null {
+function ty_wnf(ty: MaybeTerm): MaybeTerm {
   const t = ty && Bend.term_wnf(FL.book, ty);
   return t?.$ === "Rwt" ? ty_wnf(t.f) : t;
 }
 
-function ty_all(ty: HTerm | null): Of<"All"> {
+function ty_all(ty: MaybeTerm): Of<"All"> {
   return Bend.tele_open(FL.book, ty!)!;
 }
 
-function ty_peel(tm: HTerm, ty: HTerm | null): [HTerm, HTerm | null] {
+function ty_peel(tm: HTerm, ty: MaybeTerm): [HTerm, MaybeTerm] {
   let x = term_force(tm);
   while (x.$ === "Ann" || x.$ === "Rwt") {
     ty = x.$ === "Ann" ? x.T : ty;
@@ -600,16 +582,14 @@ function ty_peel(tm: HTerm, ty: HTerm | null): [HTerm, HTerm | null] {
   return [x, ty];
 }
 
-function ty_adt(A: HTerm | null): Of<"ADT"> | null {
+function ty_adt(A: MaybeTerm): Adt | null {
   const t = ty_wnf(A);
   return t?.$ === "ADT" ? t : null;
 }
 
-function adt_of(A: HTerm | null): Of<"ADT"> {
+function adt_of(A: MaybeTerm): Adt {
   const adt = ty_adt(A)!;
-  if (adt.k === "Array") {
-    lay_el(adt.x[0]);
-  }
+  if (adt.k === "Array") lay_el(adt.x[0]);
   return adt;
 }
 
@@ -619,24 +599,18 @@ function adt_of(A: HTerm | null): Of<"ADT"> {
 // field stuck on them holds). on keeps each family's shortest value keys on
 // the current path. An answer is cached per file when it holds or met only
 // instances opened under it, since a new walk would then agree.
-function ty_holds(A: HTerm | null, p: Name | { tags: string; not: boolean },
+function ty_holds(A: MaybeTerm, p: Name | { tags: string; not: boolean },
   w = { seen: new Map<string, number>(), on: new Map<Name, number[]>(),
     low: Infinity }): boolean {
   const t = ty_wnf(A);
-  if (t?.$ === "Lam") {
-    return ty_holds(t.f(DUMMY), p, w);
-  }
+  if (t?.$ === "Lam") return ty_holds(t.f(DUMMY), p, w);
   const hit = typeof p === "string" ? t?.$ === "ADT" && t.k === p
     : ty_tag(t, p.tags) !== p.not;
-  if (hit || t?.$ !== "ADT" || WORDS[t.k]) {
-    return hit;
-  }
+  if (hit || t?.$ !== "ADT" || WORDS[t.k]) return hit;
   const tld = tld_of(t.k);
   const ks = tld?.$ === "ADT" ? tele_unbind(tld.T).doms : [];
   const vs = t.x.map((_, i) => ty_value(ks[i]?.[2] ?? null));
-  if (t.x.some((x, i) => !vs[i] && ty_holds(x, p, w))) {
-    return true;
-  }
+  if (t.x.some((x, i) => !vs[i] && ty_holds(x, p, w))) return true;
   const xs = t.x.map((x, i) => vs[i] ? ty_key(x) : "");
   const ys = w.on.get(t.k);
   const re = !!ys && xs.some((x, i) => x.length > ys[i]);
@@ -647,9 +621,7 @@ function ty_holds(A: HTerm | null, p: Name | { tags: string; not: boolean },
     return false;
   }
   const id = JSON.stringify([p, key, ...w.on]);
-  if (FL.hold.has(id)) {
-    return FL.hold.get(id)!;
-  }
+  if (FL.hold.has(id)) return FL.hold.get(id)!;
   const [n, low] = [w.seen.size, w.low];
   w.seen.set(key, n);
   w.low = Infinity;
@@ -657,14 +629,12 @@ function ty_holds(A: HTerm | null, p: Name | { tags: string; not: boolean },
   w.on.set(t.k, xs.map((x, i) => Math.min(x.length, ys?.[i] ?? Infinity)));
   const r = tld.c.some((c) => ctr_doms(c, us).some((f) => ty_holds(f, p, w)));
   ys ? w.on.set(t.k, ys) : w.on.delete(t.k);
-  if (r || w.low >= n) {
-    FL.hold.set(id, r);
-  }
+  if (r || w.low >= n) FL.hold.set(id, r);
   w.low = Math.min(low, w.low);
   return r;
 }
 
-function ty_key(T: HTerm): string {
+function ty_key(T: HTerm) {
   return memo(FL.keys, T, () => Bend.term_key(Bend.term_lower(T)));
 }
 
@@ -672,11 +642,11 @@ function tld_of(k: Name): Bend.TLD {
   return FL.book.tlds[k];
 }
 
-function ty_tag(t: HTerm | null, tags: string): boolean {
+function ty_tag(t: MaybeTerm, tags: string) {
   return tags.split(" ").includes(t?.$ ?? "");
 }
 
-function ty_value(K: HTerm | null): boolean {
+function ty_value(K: MaybeTerm): boolean {
   const k = ty_wnf(K);
   return k?.$ === "All" ? ty_value(k.B(DUMMY))
     : !ty_holds(k, { tags: "ADT Qnt Eql", not: true });
@@ -684,9 +654,7 @@ function ty_value(K: HTerm | null): boolean {
 
 function ty_srcs(T: HTerm): void {
   const t = ty_wnf(T);
-  if (t?.$ === "ADT" && !WORDS[t.k] && t.k !== "Array") {
-    src_add(t.k);
-  }
+  if (t?.$ === "ADT" && !WORDS[t.k] && t.k !== "Array") src_add(t.k);
   (t?.$ === "All" ? [t.A, t.B(DUMMY)] : t?.$ === "Lam" ? [t.f(DUMMY)]
     : t?.$ === "ADT" ? t.x : []).forEach(ty_srcs);
 }
@@ -699,7 +667,7 @@ function ty_srcs(T: HTerm): void {
 // BOX. An Array cell takes its element type's open layout, so callers agree;
 // lay_el refuses an open one (a variable, hole, bodiless law or family).
 
-function lay_of(A: HTerm | null): Lay {
+function lay_of(A: MaybeTerm): Lay {
   const t = ty_adt(A);
   return t === null ? BOX : WORDS[t.k] ?? memo(FL.lays, ty_key(t), (key) => {
     const tld = tld_of(t.k);
@@ -713,7 +681,7 @@ function lay_of(A: HTerm | null): Lay {
   });
 }
 
-function lay_el(A: HTerm | null): Lay {
+function lay_el(A: MaybeTerm): Lay {
   const t = ty_wnf(A);
   if (t?.$ !== "ADT") {
     return ty_tag(t, "All Eql Typ Qnt") ? BOX
@@ -748,15 +716,13 @@ function lay_node(k: Name): Lay {
 }
 
 // An open type takes its value's layout.
-function lay_at(A: HTerm | null, v: Val): Lay {
+function lay_at(A: MaybeTerm, v: Val): Lay {
   return A && memo(FL.ty_opens, ty_key(A), () =>
     ty_holds(A, { tags: "Var App", not: false })) ? v.lay : lay_of(A);
 }
 
 function lay_eq(a: Lay, b: Lay, seen = new Map<Lay, Lay>()): boolean {
-  if (a === b || seen.get(a) === b) {
-    return true;
-  }
+  if (a === b || seen.get(a) === b) return true;
   seen.set(a, b);
   const x = a.arms ?? {}, y = b.arms ?? {};
   return a.ks.join() === b.ks.join()
@@ -765,11 +731,11 @@ function lay_eq(a: Lay, b: Lay, seen = new Map<Lay, Lay>()): boolean {
       && ls.every((l, i) => lay_eq(l, y[k][i], seen)));
 }
 
-function lay_c(k: Kind): string {
+function lay_c(k: Kind) {
   return k === "w32" ? "u32" : "Term";
 }
 
-function lay_packed(lay: Lay): boolean {
+function lay_packed(lay: Lay) {
   return ["", "w32"].includes(lay.ks.join());
 }
 
@@ -781,7 +747,7 @@ function lay_arr(lay: Lay) {
 // Ctr
 // ===
 
-function ctr_adt(x: Of<"Ctr">, ty: HTerm | null): [Of<"ADT">, number | null] {
+function ctr_adt(x: Ctor, ty: MaybeTerm): [Adt, number | null] {
   const f = FL.book.ctrs[x.k].f;
   if (!ty && tld_of(f).n) die("a constructor outside a datatype");
   const adt = adt_of(ty ?? Bend.ADT(f, []));
@@ -795,15 +761,15 @@ function ctr_tail(ctr: Bend.Ctr, xs?: HTerm[]): Dom[] {
   return doms.slice(doms.length - ctr.n);
 }
 
-function ctr_live(ctr: Bend.Ctr, xs?: HTerm[]): Dom[] {
+function ctr_live(ctr: Bend.Ctr, xs?: HTerm[]) {
   return ctr_tail(ctr, xs).filter(dom_live);
 }
 
-function ctr_doms(ctr: Bend.Ctr, xs?: HTerm[]): HTerm[] {
+function ctr_doms(ctr: Bend.Ctr, xs?: HTerm[]) {
   return ctr_live(ctr, xs).map(([, , A]) => A);
 }
 
-function lay_holds(A: HTerm | null, lay: Lay, fam: Name): Lay {
+function lay_holds(A: MaybeTerm, lay: Lay, fam: Name): Lay {
   return lay.arms ? lay_pack(Object.entries(lay.arms).map(([k, lays]) =>
     [k, ctr_doms(FL.book.ctrs[k], ty_adt(A)!.x).map((F, i) =>
       memo(FL.holds, fam + " " + ty_key(F),
@@ -811,7 +777,7 @@ function lay_holds(A: HTerm | null, lay: Lay, fam: Name): Lay {
     : lay === BOX && !ty_holds(A, fam) ? W32 : lay;
 }
 
-function ctr_flds(x: Of<"Ctr">): HTerm[] {
+function ctr_flds(x: Ctor): HTerm[] {
   const ds = ctr_tail(FL.book.ctrs[x.k]);
   return x.x.filter((_, j) => !ds[j] || dom_live(ds[j]));
 }
@@ -822,9 +788,7 @@ function src_add(k: Name): void {
 
 function ctr_build(sc: Scope, k: Name, exprs: string[], stat = false): string {
   const ctr = FL.book.ctrs[k];
-  if (ctr) {
-    src_add(ctr.f);
-  }
+  if (ctr) src_add(ctr.f);
   const cid = cid_mac(k);
   if (lay_node(k).ks.join() === "w32" || exprs.length === 0) {
     return `term_pak(${cid}, ${exprs[0] ?? 0})`;
@@ -858,7 +822,7 @@ function ctr_packed(t: HTerm): boolean {
 // A U32 match reads a table if its hits cover over half of 0..max and the
 // rest share a body.
 
-function mat_head(t: HTerm): boolean {
+function mat_head(t: HTerm) {
   return t.$ === "Mat" || t.$ === "Efq";
 }
 
@@ -889,7 +853,7 @@ function mat_lits(x: HTerm, k: Name, self: HTerm): Row[] {
       return;
     }
     const { arms, end } = mat_arms(h ?? t);
-    const inst = (w: HTerm) => (h ? (w as Of<"Ctr">).x : [w])
+    const inst = (w: HTerm) => (h ? (w as Ctor).x : [w])
       .reduce((f, a) => Bend.term_apply(f, a), end);
     const w = arms.length < 2 && cov
       && Bend.Ctr("WCon", [probe("b"), probe("t")]) as HTerm;
@@ -910,28 +874,22 @@ function mat_lits(x: HTerm, k: Name, self: HTerm): Row[] {
 
 function arm_self(arm: HTerm, n: number, self: HTerm,
   back: (ps: HTerm[]) => HTerm): [HTerm, number] {
-  const ps: Of<"Var">[] = [];
+  const ps: Probe[] = [];
   const go = (t: HTerm, top: boolean): HTerm => {
     const s = Bend.term_force(t);
     const lam = s.$ === "Lam";
     const hd = top && lam && ps.length < n;
-    if (term_const(s)) {
-      return s;
-    }
-    if (s.$ === "Ctr" && ps.length && term_same(s, back(ps))) {
-      return self;
-    }
+    if (term_const(s)) return s;
+    if (s.$ === "Ctr" && ps.length && term_same(s, back(ps))) return self;
     if (lam || s.$ === "Let") {
       const o = term_open(s);
       hd && ps.push(o.ps[0]);
       const b = go(o.b, hd);
       const vs = lam ? [] : s.v.map((v) => go(v, false));
-      if (b === o.b && vs.every((v, j) => v === s.v[j])) {
-        return s;
-      }
+      if (b === o.b && (lam || vs.every((v, j) => v === s.v[j]))) return s;
       const l = (lam ? Bend.Lam(s.k, s.i, (y: HTerm) => go(s.f(y), false),
         s.s, s.q) : Bend.Let(s.k, s.i, vs, (ys: HTerm[]) => go(s.f(ys), false),
-        s.s, s.q)) as Of<"Lam"> | Of<"Let">;
+        s.s, s.q)) as Lam | Let;
       FL.opens.set(l, { ps: o.ps, b });
       return l;
     }
@@ -946,12 +904,12 @@ function arm_self(arm: HTerm, n: number, self: HTerm,
       : s.$ === "Rwt" ? re([s.f], ([f]) => Bend.Rwt(s.e, s.p, f, s.s)) : s;
   };
   const out = go(arm, true);
-  const b = ps.reduce((t) => term_open(Bend.term_strip(t) as Of<"Lam">).b, out);
+  const b = ps.reduce((t) => term_open(Bend.term_strip(t) as Lam).b, out);
   return ps.length < n || ps.some((p) => rest_use([b], p) > 0)
     ? [out, n] : [b, 0];
 }
 
-function mat_rows(sc: Scope, x: HTerm, ty: HTerm | null, self: HTerm) {
+function mat_rows(sc: Scope, x: HTerm, ty: MaybeTerm, self: HTerm) {
   const all = ty_all(ty);
   const adt = adt_of(all.A);
   const ret = all.B(DUMMY);
@@ -974,9 +932,7 @@ function mat_rows(sc: Scope, x: HTerm, ty: HTerm | null, self: HTerm) {
     }
   }
   const rows = WORDS[adt.k] === W32 ? mat_lits(x, adt.k, self) : null;
-  if (rows === null || adt.k !== "U32") {
-    return { adt, ret, rows, cells: null };
-  }
+  if (rows === null || adt.k !== "U32") return { adt, ret, rows, cells: null };
   const hit = new Map(rows.flatMap(([a, b, v]) => b === 32 ? [[v, a]] : []));
   const out = rows.filter(([, b]) => b < 32);
   const rs = new Set(out.map(([a]) => emit_row(sc, a, ret)));
@@ -985,12 +941,12 @@ function mat_rows(sc: Scope, x: HTerm, ty: HTerm | null, self: HTerm) {
     ? [...Array(len + 1)].map((_, i) => hit.get(i) ?? out[0][0]) : null };
 }
 
-function lits_cond(w: string, bits: number, val: number): string {
+function lits_cond(w: string, bits: number, val: number) {
   return bits >= 32 ? `${w} == ${val}` : `(${w} & ${2 ** bits - 1}) == ${val}`;
 }
 
 // An IO.OP default takes its constructors, never a foreign request.
-function mat_ctrs(x: HTerm, adt: Of<"ADT">): [Name, HTerm][] {
+function mat_ctrs(x: HTerm, adt: Adt): [Name, HTerm][] {
   const { arms, end } = mat_arms(x);
   const io = adt.k === "IO.OP";
   return io && term_strip(end).$ !== "Efq"
@@ -999,7 +955,7 @@ function mat_ctrs(x: HTerm, adt: Of<"ADT">): [Name, HTerm][] {
     ? [...arms, ["", end]] : arms;
 }
 
-function mat_ops(eq: (k: Name) => string): string {
+function mat_ops(eq: (k: Name) => string) {
   return ["Emit", "Halt", "Exit"].map(eq).join(" || ");
 }
 
@@ -1106,11 +1062,9 @@ function flat_of(k: Name): boolean {
 // Io
 // ==
 
-function io_base(book: Bend.Book, t: HTerm, mod = false): HTerm | null {
+function io_base(book: Bend.Book, t: HTerm, mod = false): MaybeTerm {
   const io = book.tlds.IO;
-  if (io?.$ !== "Def" || !io.b) {
-    return null;
-  }
+  if (io?.$ !== "Def" || !io.b) return null;
   book = { ...book, tlds:
     Object.assign(Object.create(book.tlds), { IO: { ...io, v: null } }) };
   const ret = mod ? Bend.tele_unbind(book, t).ret : Bend.term_wnf(book, t);
@@ -1136,7 +1090,7 @@ export function io_run(book: Bend.Book, args: string[]): number {
 // File
 // ====
 
-function arg_key(k: Name, i: number): string {
+function arg_key(k: Name, i: number) {
   return k + "~" + i;
 }
 
@@ -1170,9 +1124,9 @@ function file_new(book: Bend.Book, js: boolean) {
     img: [] as string[],
     tails: new Map<Name, Set<Name>>(),
     entries: new Set<Name>(),
-    opens: new Map<Of<"Lam"> | Of<"Let">, Open>(),
+    opens: new Map<Lam | Let, Open>(),
     uses: new Map<HTerm, Bend.PMap<number>>(),
-    folds: new Map<HTerm, HTerm | null>(),
+    folds: new Map<HTerm, MaybeTerm>(),
     spines: new Map<HTerm, Spine>(),
     ground: new Map<HTerm, boolean>(),
     steps: new Map<string, HTerm>(),
@@ -1223,28 +1177,20 @@ function file_book(roots: Name[]): void {
         ty_srcs(x.T);
       }
     }
-    if (def_foreign(tld)) {
-      effect_src(d, tld);
-    }
-    if (!done_live(tld)) {
-      continue;
-    }
+    if (def_foreign(tld)) effect_src(d, tld);
+    if (!done_live(tld)) continue;
     const deps = new Set<Name>();
     let flat = true;
     term_any(fun_of(d).h!, (s, tail) => {
       if (s.$ === "Ref") {
-        if (s.b) {
-          FL.bangs.add(s.k);
-        }
+        if (s.b) FL.bangs.add(s.k);
         if (!intr_of(s.k)) {
           src_add(s.k);
           FL.sites.set(s.k, (FL.sites.get(s.k) ?? 0) + 1);
         }
       }
       const ck = term_spine(s);
-      if (ck.k !== null && ck.k !== d) {
-        deps.add(ck.k);
-      }
+      if (ck.k !== null && ck.k !== d) deps.add(ck.k);
       flat &&= !((s.$ === "Let" && s.k.length >= 2)
         || (ck.k !== null && (ck.b || (ck.k === d && !tail))));
       return false;
@@ -1253,15 +1199,13 @@ function file_book(roots: Name[]): void {
   }
 }
 
-function fact(kind: string, k = ""): boolean {
+function fact(kind: string, k = "") {
   return FL.facts.has(kind + " " + k);
 }
 
 function fact_add(kind: string, k = ""): boolean {
   const key = kind + " " + k;
-  if (FL.facts.has(key)) {
-    return false;
-  }
+  if (FL.facts.has(key)) return false;
   FL.facts.add(key);
   FL.when.get(key)?.splice(0).forEach((f) => f());
   return true;
@@ -1278,32 +1222,22 @@ function fact_when(kind: string, k: string, f: () => void): void {
 function facts_hot(def: Name, B: HTerm, force: boolean,
   local = false): void {
   const key = [def, force, local, ty_key(B)].join(" ");
-  if (FL.heat.has(key)) {
-    return;
-  }
+  if (FL.heat.has(key)) return;
   FL.heat.add(key);
   const w = ty_wnf(B)!;
-  if (w.$ === "Lam") {
-    return facts_hot(def, w.f(DUMMY), force, local);
-  }
+  if (w.$ === "Lam") return facts_hot(def, w.f(DUMMY), force, local);
   if (w.$ !== "ADT") {
-    if (!force) {
-      return;
-    }
+    if (!force) return;
     const hot = (x: HTerm) => facts_hot(def, x, true, local);
     const m = w.$ === "App" && term_spine(w);
     const fam = m && done_live(m.tld) && term_strip(Bend.term_unapply(
       m.all.reduce((b, x) => Bend.term_apply(b, x), m.tld.v!))[0]);
     if (m && fam && fam.$ === "Mat") {
       m.all.forEach(hot);
-      if (fact_add("fam", (m.t as Of<"Ref">).k)) {
-        hot(fam);
-      }
+      if (fact_add("fam", (m.t as Of<"Ref">).k)) hot(fam);
       return;
     }
-    if (w.$ === "Mat") {
-      return term_kids(w).forEach(hot);
-    }
+    if (w.$ === "Mat") return term_kids(w).forEach(hot);
     const dom = w.$ === "Var" && !local
       && tele_unbind(tld_of(def).T).doms[w.i];
     if (dom && dom[1] === w.k && !dom_live(dom)) {
@@ -1319,9 +1253,7 @@ function facts_hot(def: Name, B: HTerm, force: boolean,
   if (!force) {
     return fact_when("type", w.k, () => facts_hot(def, w, true, local));
   }
-  if (!fact_add("type", w.k)) {
-    return;
-  }
+  if (!fact_add("type", w.k)) return;
   const tld = tld_of(w.k);
   if (tld?.$ === "ADT") {
     for (const c of tld.c) {
@@ -1352,7 +1284,7 @@ function block(sc: Scope, open: string, go: () => void): void {
 // Cls
 // ===
 
-function cls_fit(words: number): number {
+function cls_fit(words: number) {
   return words > 1 ? 32 - Math.clz32(words - 1) : 0;
 }
 
@@ -1378,7 +1310,7 @@ function seg_new(name: string, ret: Lay, vals: Val[],
     frame, refs: new Set(), tab: 0, spin: false, fork: false, native: false };
 }
 
-function seg_fid(k: Name): string {
+function seg_fid(k: Name) {
   return name_id("FID_", k);
 }
 
@@ -1389,7 +1321,7 @@ function seg_take(seg: Seg): string[] {
       : `r${i - at.length}`};`)];
 }
 
-function seg_text(lines: string[], tab: number): string[] {
+function seg_text(lines: string[], tab: number) {
   return lines.map((l) => "  ".repeat(tab) + l);
 }
 
@@ -1404,12 +1336,12 @@ function seg_clo(sc: Scope, fid: string, words: string[]): string {
     sc, "nd", `heap_alloc(e, ${cls_fit(words.length)})`, words)})`;
 }
 
-function seg_name(stem: string): string {
+function seg_name(stem: string) {
   return FL.unit!.name + "$" + stem + FL.unit!.n++;
 }
 
 function seg_open(sc: Scope, name: string, ret: Lay, frame: Seg["frame"],
-  live: [Of<"Var">, Bind][], res: Val, rest: HTerm[]): Scope {
+  live: [Probe, Bind][], res: Val, rest: HTerm[]): Scope {
   const vals = live.map(([, b]) => val_new(b.val.ws.map((w) =>
     name_local(sc, FL.locals.get(w)!)), b.val.lay, b.val.rs));
   const seg = seg_new(name, ret, [...vals, res], frame);
@@ -1440,9 +1372,7 @@ function node_fields(sc: Scope, t: string, r: string | null, k: Name,
   const taken = r === null && (fact("ctr", k) || fact("stat", k));
   const sp = name_local(sc, "sp");
   const fb = taken ? name_local(sc, "fb") : "";
-  if (taken) {
-    file_push(sc, `Term ${fb}[${n}];`);
-  }
+  if (taken) file_push(sc, `Term ${fb}[${n}];`);
   file_push(sc, `u64 ${sp} = ${taken ? `ctr_take(e, ${t}, ${n}, ${fb})`
     : r === null ? `term_loc(${t})` : `term_peek(e.mem, ${t})`};`);
   const ws = emit_hold(sc, node.ks.map((_, j) =>
@@ -1492,7 +1422,7 @@ function val_own(v: Val, at: string | null = null, held = false): string[] {
   return v.ws;
 }
 
-function val_owned(v: Val): string[] {
+function val_owned(v: Val) {
   return v.ws.filter((_, j) => v.lay.ks[j] === "box" && v.rs[j] === null);
 }
 
@@ -1500,7 +1430,7 @@ function val_sink(sc: Scope, v: Val): void {
   val_owned(v).forEach((w) => file_push(sc, `term_sink(e, ${w});`));
 }
 
-function lay_lazy(v: Val, lay: Lay): boolean {
+function lay_lazy(v: Val, lay: Lay) {
   return v.lay === BOX && lay.ks.length > 1 && !lay.ks.includes("box");
 }
 
@@ -1531,15 +1461,11 @@ function val_arms(sc: Scope, lay: Lay, sel: string, read: (k: Name) => Val[],
 }
 
 function val_box(sc: Scope, v: Val): string {
-  if (v.lay.arms === null) {
-    return val_own(v)[0];
-  }
+  if (v.lay.arms === null) return val_own(v)[0];
   const arms = Object.keys(v.lay.arms);
   const build = (bl: Scope, k: Name) => ctr_build(bl, k, val_arm(v, k).flatMap(
     (f, j) => val_own(val_to(bl, f, lay_node(k).arms![k][j]))));
-  if (arms.length <= 1) {
-    return arms.length === 0 ? "0" : build(sc, arms[0]);
-  }
+  if (arms.length <= 1) return arms.length === 0 ? "0" : build(sc, arms[0]);
   const out = emit_hold(sc, ["0"], "b")[0];
   const tag = emit_alias(sc, v.ws[0], "t");
   emit_chain(sc, arms.map((k, i) => [`${tag} == ${i}`, () =>
@@ -1548,9 +1474,7 @@ function val_box(sc: Scope, v: Val): string {
 }
 
 function val_unbox(sc: Scope, v: Val, lay: Lay): Val {
-  if (lay.arms === null) {
-    return val_new(v.ws, lay);
-  }
+  if (lay.arms === null) return val_new(v.ws, lay);
   const t = emit_alias(sc, v.ws[0], "u");
   return val_arms(sc, lay, t, (k) => node_fields(sc, t, v.rs[0], k), true);
 }
@@ -1575,7 +1499,7 @@ function arr_new(sc: Scope, d: string, v: Val, el: Lay): string {
   return `blk_new(e, ${arr}, ${d}, ${lgs}, ${ws.length}, ${fv})`;
 }
 
-function arr_q(k: Kind): boolean {
+function arr_q(k: Kind) {
   return k === "box" && fact("type", "Array");
 }
 
@@ -1586,12 +1510,10 @@ function arr_loc(sc: Scope, a: string): string {
     ? `${a} == h${i} ? q${i} : ${s}` : s, `blk_loc(e.mem, ${a})`);
 }
 
-function arr_op(sc: Scope, k: string, el: Lay, args: Val[]): Val {
+function arr_op(sc: Scope, k: string, el: Lay, [x, y, v]: Val[]): Val {
   const { arr, lgs } = lay_arr(el);
-  if (k === "Array.new") {
-    return val_new([arr_new(sc, args[0].ws[0], args[1], el)], BOX);
-  }
-  const a = emit_alias(sc, val_own(args[0])[0], "a");
+  if (k === "Array.new") return val_new([arr_new(sc, x.ws[0], y, el)], BOX);
+  const a = emit_alias(sc, val_own(x)[0], "a");
   if (k === "Array.size") {
     return val_new([a, `(1ull << (blk_cls(${a}) - ${lgs}))`],
       lay_pack([["Tuple", [BOX, W32]]]));
@@ -1599,11 +1521,11 @@ function arr_op(sc: Scope, k: string, el: Lay, args: Val[]): Val {
   const raw = k === "Array.get_unchecked";
   const get = raw || k === "Array.get";
   const [l, at] = emit_hold(sc, [arr_loc(sc, a), raw
-    ? `((u32)${args[1].ws[0]} << ${lgs})`
-    : `blk_at(${a}, ${args[1].ws[0]}, ${lgs})`], "at");
+    ? `((u32)${y.ws[0]} << ${lgs})`
+    : `blk_at(${a}, ${y.ws[0]}, ${lgs})`], "at");
   const old = arr_cells(sc, l, at, el, get ? "blk_keep(e, $)" : "e.mem[$]");
   if (!get) {
-    val_own(val_to(sc, args[2], el)).forEach((w, j) => file_push(sc,
+    val_own(val_to(sc, v, el)).forEach((w, j) => file_push(sc,
       `blk_write(e.mem, ${arr}, ${l}, ${at} + ${j}, ${w});`));
     if (k !== "Array.swap") {
       val_sink(sc, old);
@@ -1611,13 +1533,6 @@ function arr_op(sc: Scope, k: string, el: Lay, args: Val[]): Val {
     }
   }
   return val_new([a, ...old.ws], lay_pack([["Tuple", [BOX, el]]]));
-}
-
-function arr_leaf(sc: Scope, s: string, el: Lay): Val {
-  const got = arr_cells(sc, arr_loc(sc, s), "0", el,
-    `blk_shr(${s}) ? blk_keep(e, $) : e.mem[$]`);
-  file_push(sc, `blk_free(e, ${s});`);
-  return got;
 }
 
 // Bind
@@ -1646,20 +1561,18 @@ function bind_pop(sc: Scope, x: HTerm, at: Lay | null): Val {
     const to = s === undefined ? "" : `STK(${s}) = `;
     return `${to}${w} = term_keep(e, ${w}, 1);`;
   }));
-  if (owned.length > 0) {
-    facts_hot(sc.def, b.A, true);
-  }
+  if (owned.length > 0) facts_hot(sc.def, b.A, true);
   return b.val;
 }
 
-function bind_uses(sc: Scope, p: Of<"Var">, v: Val, rest: HTerm[],
+function bind_uses(sc: Scope, p: Probe, v: Val, rest: HTerm[],
   A: HTerm): void {
   const n = rest_use(rest, p);
   facts_hot(sc.def, A, fact("open"));
   bind_set(sc, p, { val: v, n, A }, n);
 }
 
-function bind_set(sc: Scope, p: Of<"Var">, b: Bind, n: number): void {
+function bind_set(sc: Scope, p: Probe, b: Bind, n: number): void {
   if (n > 0) {
     sc.uses.set(p, { ...b, n });
   } else {
@@ -1671,9 +1584,7 @@ function bind_set(sc: Scope, p: Of<"Var">, b: Bind, n: number): void {
 function bind_dead(sc: Scope, rest: HTerm[], ps = [...sc.uses.keys()]): void {
   for (const p of ps) {
     const b = sc.uses.get(p);
-    if (b) {
-      bind_set(sc, p, b, Math.min(b.n, rest_use(rest, p)));
-    }
+    if (b) bind_set(sc, p, b, Math.min(b.n, rest_use(rest, p)));
   }
 }
 
@@ -1690,9 +1601,7 @@ function die(m: string): never {
 function memo<K, V>(m: { get(k: K): V | undefined; set(k: K, v: V): void },
   k: K, f: (k: K) => V): V {
   let v = m.get(k);
-  if (v === undefined) {
-    m.set(k, v = f(k));
-  }
+  if (v === undefined) m.set(k, v = f(k));
   return v;
 }
 
@@ -1721,15 +1630,9 @@ function main_pure(book: Bend.Book, whole = false): Bend.Book {
   const main = book.tlds.main;
   FL = file_new(book, whole);
   file_owned();
-  if (!book.tlds.IO) {
-    die("a build needs import Base");
-  }
-  if (!fun_runs(main)) {
-    die("no main to run");
-  }
-  if (io_type(book) !== null) {
-    return book;
-  }
+  if (!book.tlds.IO) die("a build needs import Base");
+  if (!fun_runs(main)) die("no main to run");
+  if (io_type(book) !== null) return book;
   const ks = Object.keys({ ...book.tlds, ...book.ctrs });
   const fresh = (p: string): string =>
     ks.some((k) => k.includes(p)) ? fresh(p + "_") : p;
@@ -1786,9 +1689,7 @@ function main_pure(book: Bend.Book, whole = false): Bend.Book {
         sub(fields.get(m)![2], env), (y) => B(Bend.list_set(env, m, y))),
     (env) => Bend.All(Bend.Lone(), "x", 0, sub(t, env), () => ret))(null);
     const key = ty_key(T) + o;
-    if (defs.has(key)) {
-      return defs.get(key)![0];
-    }
+    if (defs.has(key)) return defs.get(key)![0];
     const name = pre + defs.size;
     defs.set(key, [name, T]);
     const adt = ty_adt(t);
@@ -1866,29 +1767,21 @@ function main_pure(book: Bend.Book, whole = false): Bend.Book {
 // A statement in normal form is a fork, a cut, a let of a value, or a tail.
 // A live over-application cuts its call prefix.
 
-function anf(t: HTerm, ty: HTerm | null = null): HTerm {
-  const binds: [Of<"Var">, HTerm][] = [];
-  const cut = (r: HTerm, T: HTerm | null) => {
-    if (term_spine(r).k === null || flat_call(r)) {
-      return r;
-    }
+function anf(t: HTerm, ty: MaybeTerm = null): HTerm {
+  const binds: [Probe, HTerm][] = [];
+  const cut = (r: HTerm, T: MaybeTerm) => {
+    if (term_spine(r).k === null || flat_call(r)) return r;
     const p = probe("h");
     binds.push([p, Bend.Ann(r, T!)]);
     return Bend.Ann(p, T!);
   };
   const ann = (a: Of<"Ann">, x: HTerm) => x === a.x ? a : Bend.Ann(x, a.T, a.s);
-  const go = (u: HTerm, top: boolean, T: HTerm | null): HTerm => {
+  const go = (u: HTerm, top: boolean, T: MaybeTerm): HTerm => {
     const s = term_force(u);
-    if (term_const(s)) {
-      return s;
-    }
+    if (term_const(s)) return s;
     switch (s.$) {
-      case "Ann": {
-        return ann(s, go(s.x, top, s.T));
-      }
-      case "Rwt": {
-        return go(s.f, top, T);
-      }
+      case "Ann": return ann(s, go(s.x, top, s.T));
+      case "Rwt": return go(s.f, top, T);
       case "Ctr": {
         const on = ctr_flds(s);
         const xs = s.x.map((x) => on.includes(x) ? go(x, false, null) : x);
@@ -1899,12 +1792,8 @@ function anf(t: HTerm, ty: HTerm | null = null): HTerm {
         const m = term_spine(s);
         const spine = (v: HTerm): HTerm => {
           const f = term_force(v);
-          if (f.$ === "Ann") {
-            return ann(f, spine(f.x));
-          }
-          if (f.$ !== "App") {
-            return f;
-          }
+          if (f.$ === "Ann") return ann(f, spine(f.x));
+          if (f.$ !== "App") return f;
           const on = m.args.includes(f.x);
           const g = on ? cut(spine(f.f), ty_ann(f.f)) : spine(f.f);
           const x = on ? go(f.x, false, null) : f.x;
@@ -1917,23 +1806,17 @@ function anf(t: HTerm, ty: HTerm | null = null): HTerm {
         const o = term_open(s);
         const on = let_live(s);
         for (const [j, v] of s.v.entries()) {
-          if (on[j]) {
-            binds.push([o.ps[j], go(v, true, null)]);
-          }
+          if (on[j]) binds.push([o.ps[j], go(v, true, null)]);
         }
         return go(o.b, top, T);
       }
       case "Lam": {
         const all = T && ty_all(T);
-        if (all?.q.$ !== "None") {
-          return s;
-        }
+        if (all?.q.$ !== "None") return s;
         const B = all.B(DUMMY);
         return Bend.Ann(go(s.f(DUMMY), top, B), B);
       }
-      default: {
-        return s;
-      }
+      default: return s;
     }
   };
   const wrap = (b: HTerm) =>
@@ -1947,9 +1830,7 @@ function anf(t: HTerm, ty: HTerm | null = null): HTerm {
   const on = let_live(x);
   const ps = o.ps.filter((_, j) => on[j]);
   const vs = x.v.filter((_, j) => on[j]);
-  if (ps.length === 0) {
-    return o.b;
-  }
+  if (ps.length === 0) return o.b;
   if (ps.length >= 2 && vs.some((v) => term_spine(v).k === null)) {
     return anf(ps.reduceRight((b, p, j) => let_open([p], [vs[j]], b), o.b));
   }
@@ -1978,7 +1859,7 @@ function emit_hold(sc: Scope, exprs: string[], k: string,
   });
 }
 
-function emit_alias(sc: Scope, e: string, k: string, kd?: Kind): string {
+function emit_alias(sc: Scope, e: string, k: string, kd?: Kind) {
   return FL.locals.has(e) ? e : emit_hold(sc, [e], k, kd && [kd])[0];
 }
 
@@ -1998,9 +1879,7 @@ function emit_jump(sc: Scope, args: string[], k: Name, bang = false): void {
         emit_task(sc, fid, 0, args)});`));
   }
   file_push(sc, ...args.map((a, i) => `r${i} = ${a};`));
-  if (sc.seg.def !== k) {
-    return file_push(sc, `WL_JMP(${seg_ref(sc, fid)});`);
-  }
+  if (sc.seg.def !== k) return file_push(sc, `WL_JMP(${seg_ref(sc, fid)});`);
   sc.seg.spin = true;
   file_push(sc, ...sc.seg.params.map((p, i) => `${p} = r${i};`),
     `WL_AGAIN(${sc.seg.fid});`);
@@ -2056,14 +1935,10 @@ function emit_each(sc: Scope, xs: HTerm[], ats: Lay[] = [],
 
 function emit_put(sc: Scope, dst: Val | null, v: Val): void {
   bind_dead(sc, []);
-  if (dst === null) {
-    spare_flush(sc);
-  }
+  if (dst === null) spare_flush(sc);
   const ws = val_own(val_to(sc, v, dst?.lay ?? sc.seg.ret));
   file_push(sc, ...ws.map((w, j) => `${dst?.ws[j] ?? "r" + j} = ${w};`));
-  if (dst === null) {
-    file_push(sc, `WL_RETN(${ws.length});`);
-  }
+  if (dst === null) file_push(sc, `WL_RETN(${ws.length});`);
 }
 
 function emit_spin(sc: Scope, ck: Spine): Val {
@@ -2118,27 +1993,25 @@ function emit_native(sc: Scope, k: Name): string {
   return seg_ref(sc, name);
 }
 
-function emit_intr(sc: Scope, k: Name, m: Spine, ty: HTerm | null): Val {
+function emit_intr(sc: Scope, k: Name, m: Spine, ty: MaybeTerm): Val {
   const args = emit_each(sc, m.args);
-  const C = intr_of(k)!.C!;
+  const C = intr_of(k)![0];
   if (/^Array\.(get|get_unchecked|new|clone)$/.test(k)
     && lay_el(m.all[0]).ks.includes("box")
     && !(k === "Array.new" && ctr_packed(m.all[2]))) {
     facts_hot(sc.def, m.all[0], true);
   }
-  if (C === null) {
-    return arr_op(sc, k, lay_el(m.all[0]), args);
-  }
+  if (C === null) return arr_op(sc, k, lay_el(m.all[0]), args);
   const lays = fun_of(k).lays;
   const as = args.map((v, i) => val_own(val_to(sc, v, lays[i]))[0])
     .map((w, i) => op_bare(m.args[i]) ? w : emit_alias(sc, w, "a"));
   const lay = lay_of(ty);
   return Array.isArray(C)
     ? val_new(C.map((p) => emit_alias(sc, tpl(p, as), "a")), lay)
-    : val_new([tpl(C, as)], lay.ks.length === 1 ? lay : BOX);
+    : val_new([tpl(C!, as)], lay.ks.length === 1 ? lay : BOX);
 }
 
-function emit_clo(sc: Scope, x: HTerm, ty: HTerm | null): Val {
+function emit_clo(sc: Scope, x: HTerm, ty: MaybeTerm): Val {
   const live = [...sc.uses].filter(([p]) => rest_use([x], p) > 0);
   live.forEach(([p, b]) => {
     sc.uses.set(p, { ...b, n: b.n - rest_use([x], p) + 1 });
@@ -2152,12 +2025,10 @@ function emit_clo(sc: Scope, x: HTerm, ty: HTerm | null): Val {
   return val_new([clo], BOX);
 }
 
-function emit_ctr(sc: Scope, x: Of<"Ctr">, ty: HTerm | null,
+function emit_ctr(sc: Scope, x: Ctor, ty: MaybeTerm,
   at: Lay | null): Val {
   const [adt, u] = ctr_adt(x, ty);
-  if (u !== null) {
-    return val_new([`${u}ull`], W32, [], true);
-  }
+  if (u !== null) return val_new([`${u}ull`], W32, [], true);
   const flds = ctr_flds(x);
   const ctr = FL.book.ctrs[x.k];
   const word = WORDS[adt.k];
@@ -2183,9 +2054,7 @@ function emit_ctr(sc: Scope, x: Of<"Ctr">, ty: HTerm | null,
   }
   const pos = at ?? lay_of(adt);
   const seen = memo(FL.consts, pos, () => new Map<HTerm, Val>());
-  if (seen.has(x)) {
-    return seen.get(x)!;
-  }
+  if (seen.has(x)) return seen.get(x)!;
   const lay = pos === BOX ? lay_node(x.k) : pos;
   const arms = Object.keys(lay.arms!);
   const vs = emit_each(sc, flds, lay.arms![x.k], ctr_doms(ctr, adt.x));
@@ -2197,29 +2066,21 @@ function emit_ctr(sc: Scope, x: Of<"Ctr">, ty: HTerm | null,
     vs.every((f) => f.stat));
   const out = lay === pos ? v
     : val_new([ctr_build(sc, x.k, val_own(v), v.stat)], BOX, [], v.stat);
-  if (out.stat) {
-    seen.set(x, out);
-  }
+  if (out.stat) seen.set(x, out);
   return out;
 }
 
-function emit_fold(sc: Scope, t: HTerm): HTerm | null {
+function emit_fold(sc: Scope, t: HTerm): MaybeTerm {
   const s = term_strip(t);
   const r = memo(FL.folds, s, () => {
-    if (term_const(s)) {
-      return s;
-    }
+    if (term_const(s)) return s;
     const m = term_spine(s);
     if (m.t.$ !== "Ref" || !intr_of(m.t.k)) {
       const b = emit_unfold(sc, m);
-      if (b === null) {
-        return null;
-      }
+      if (b === null) return null;
       return term_any(b, (y) => {
         sc.fuel.n--;
-        if (y.$ === "App" || y.$ === "Ref") {
-          emit_fold(sc, y);
-        }
+        if (y.$ === "App" || y.$ === "Ref") emit_fold(sc, y);
         return sc.fuel.n < 0;
       }) ? null : b;
     }
@@ -2227,35 +2088,27 @@ function emit_fold(sc: Scope, t: HTerm): HTerm | null {
     return as.every((a, i) => a === m.all[i]) ? s
       : as.reduce((f, x) => Bend.App(f, x), m.t);
   });
-  if (r === null && sc.fuel.n < 0) {
-    FL.folds.delete(s);
-  }
+  if (r === null && sc.fuel.n < 0) FL.folds.delete(s);
   const T = ty_ann(t);
   return r === s ? t : r === null || T === null ? r : Bend.Ann(r, T);
 }
 
 function emit_refold(sc: Scope, x: HTerm): HTerm {
   const got = emit_fold(sc, x);
-  if (got === null || got === x) {
-    return x;
-  }
+  if (got === null || got === x) return x;
   sc.uses.forEach((bd, p) => bind_set(sc, p, bd,
     bd.n - rest_use([x], p) + rest_use([got], p)));
   return got;
 }
 
-function emit_fold_args(sc: Scope, m: Spine): HTerm[] {
+function emit_fold_args(sc: Scope, m: Spine) {
   return m.all.map((a, i) => m.live[i] ? emit_fold(sc, a) ?? a : a);
 }
 
-function emit_unfold(sc: Scope, m: Spine): HTerm | null {
-  if (m.t.$ !== "Ref") {
-    return null;
-  }
+function emit_unfold(sc: Scope, m: Spine): MaybeTerm {
+  if (m.t.$ !== "Ref") return null;
   const { h, n } = fun_of(m.t.k);
-  if (h === null || m.all.length !== n || !flat_of(m.t.k)) {
-    return null;
-  }
+  if (h === null || m.all.length !== n || !flat_of(m.t.k)) return null;
   const fs = emit_fold_args(sc, m);
   let T = m.tld!.T;
   const lets = fs.map((a, i) => {
@@ -2276,9 +2129,7 @@ function emit_unfold(sc: Scope, m: Spine): HTerm | null {
       continue;
     }
     const c = w.$ === "Mat" ? term_strip(xs[0]) : null;
-    if (c?.$ !== "Ctr" || !term_const(c)) {
-      return null;
-    }
+    if (c?.$ !== "Ctr" || !term_const(c)) return null;
     const { arms, end } = mat_arms(w);
     const arm = arms.find(([k]) => k === c.k);
     b = arm?.[1] ?? end;
@@ -2289,35 +2140,23 @@ function emit_unfold(sc: Scope, m: Spine): HTerm | null {
     l ? let_open([l.p], [l.v], b2, [Bend.Many()]) : b2, b);
 }
 
-function emit_expr(sc: Scope, tm: HTerm, ty0: HTerm | null,
+function emit_expr(sc: Scope, tm: HTerm, ty0: MaybeTerm,
   at: Lay | null): Val {
   const [x, ty] = ty_peel(tm, ty0);
   switch (x.$) {
-    case "Var": {
-      return bind_pop(sc, x, at);
-    }
+    case "Var": return bind_pop(sc, x, at);
     case "Ref":
     case "App": {
       const got = emit_refold(sc, x);
-      if (got !== x) {
-        return emit_expr(sc, got, ty, at);
-      }
+      if (got !== x) return emit_expr(sc, got, ty, at);
       const m = term_spine(x);
-      if (flat_call(x)) {
-        return emit_spin(sc, m);
-      }
+      if (flat_call(x)) return emit_spin(sc, m);
       const y = call_eta(x)
         ?? (m.t.$ !== "Ref" && m.args.length === 0 ? m.h : null);
-      if (y !== null) {
-        return emit_expr(sc, y, ty, at);
-      }
+      if (y !== null) return emit_expr(sc, y, ty, at);
       const g = m.t as Of<"Ref">;
-      if (intr_of(g.k)) {
-        return emit_intr(sc, g.k, m, ty);
-      }
-      if (m.tld?.$ === "ADT") {
-        return emit_zero(ty);
-      }
+      if (intr_of(g.k)) return emit_intr(sc, g.k, m, ty);
+      if (m.tld?.$ === "ADT") return emit_zero(ty);
       if (!def_foreign(m.tld)) {
         die(`a live call into the law ${Bend.name_key(g.k)}`);
       }
@@ -2325,14 +2164,10 @@ function emit_expr(sc: Scope, tm: HTerm, ty0: HTerm | null,
         emit_each(sc, m.args, m.args.map(() => BOX))
           .map((v) => val_box(sc, v)))], BOX);
     }
-    case "Ctr": {
-      return emit_ctr(sc, x, ty, at);
-    }
+    case "Ctr": return emit_ctr(sc, x, ty, at);
     case "Let": {
       const o = term_open(x);
-      if (let_live(x)[0]) {
-        emit_let({ ...sc, rest: [o.b, ...sc.rest] }, x);
-      }
+      if (let_live(x)[0]) emit_let({ ...sc, rest: [o.b, ...sc.rest] }, x);
       return emit_expr(sc, o.b, null, at);
     }
     case "Lam":
@@ -2342,24 +2177,22 @@ function emit_expr(sc: Scope, tm: HTerm, ty0: HTerm | null,
         ? emit_expr(sc, x.f(DUMMY), ty_all(ty).B(DUMMY), at)
         : emit_clo(sc, x, ty);
     }
-    default: {
-      return emit_zero(ty);
-    }
+    default: return emit_zero(ty);
   }
 }
 
-function emit_zero(ty: HTerm | null): Val {
+function emit_zero(ty: MaybeTerm): Val {
   const lay = lay_of(ty);
   return val_new(lay.ks.map(() => "0ull"), lay);
 }
 
-function emit_let(sc: Scope, x: Of<"Let">): void {
+function emit_let(sc: Scope, x: Let): void {
   const o = term_open(x);
   bind_uses(sc, o.ps[0], val_hold(sc, emit_expr(sc, x.v[0], null, null),
     x.k[0]), [o.b], ty_ann(x.v[0])!);
 }
 
-function emit_body(sc: Scope, tm: HTerm, ty0: HTerm | null, args: Val[],
+function emit_body(sc: Scope, tm: HTerm, ty0: MaybeTerm, args: Val[],
   dst: Val | null): void {
   const [x, ty] = ty_peel(tm, ty0);
   if (args.length === 0 && fun_live(x, ty)) {
@@ -2367,9 +2200,7 @@ function emit_body(sc: Scope, tm: HTerm, ty0: HTerm | null, args: Val[],
   }
   const l = x.$ === "Let" || (args.length === 0 && x.$ !== "Lam")
     ? anf(x, ty) : x;
-  if (l !== x) {
-    return emit_body(sc, l, ty, args, dst);
-  }
+  if (l !== x) return emit_body(sc, l, ty, args, dst);
   switch (x.$) {
     case "Lam": {
       const all = ty_all(ty);
@@ -2385,9 +2216,7 @@ function emit_body(sc: Scope, tm: HTerm, ty0: HTerm | null, args: Val[],
       return emit_body(sc, o.b, all.B(DUMMY), args.slice(1), dst);
     }
     case "Mat":
-    case "Efq": {
-      return emit_match(sc, x, ty, args, dst);
-    }
+    case "Efq": return emit_match(sc, x, ty, args, dst);
     case "Let": {
       if (x.k.length >= 2
         || (term_spine(x.v[0]).k !== null && !flat_call(x.v[0]))) {
@@ -2427,12 +2256,12 @@ function emit_body(sc: Scope, tm: HTerm, ty0: HTerm | null, args: Val[],
   }
 }
 
-function emit_fork(sc: Scope, x: Of<"Let">): void {
+function emit_fork(sc: Scope, x: Let): void {
   const o = term_open(x);
   const calls = x.v.map(term_spine);
   const fork = calls.length > 1;
   const name = seg_name("j");
-  let hold = new Map<Of<"Var">, Bind>();
+  let hold = new Map<Probe, Bind>();
   if (fork) {
     spare_flush(sc);
     sc.seg.fork = true;
@@ -2458,7 +2287,7 @@ function emit_fork(sc: Scope, x: Of<"Let">): void {
   }
   const chain = calls.map((_, i) =>
     let_open(o.ps.slice(i + 1), x.v.slice(i + 1), o.b));
-  const pos = new Map<Of<"Var">, number>();
+  const pos = new Map<Probe, number>();
   let depth = 0;
   calls.forEach((c, i) => {
     const cargs = emit_args({ ...sc, rest: [chain[i]] }, c)
@@ -2488,7 +2317,7 @@ function emit_fork(sc: Scope, x: Of<"Let">): void {
     bind_uses(sc, o.ps[i], rs, rest, ty_ann(x.v[i])!);
   });
   if (fork) {
-    const live = [...hold.keys(), ...o.ps].map((p): [Of<"Var">, Bind] =>
+    const live = [...hold.keys(), ...o.ps].map((p): [Probe, Bind] =>
       [p, sc.uses.get(p) ?? hold.get(p)!]);
     emit_jump(sc, live.flatMap(([p, b]) => b.val.ws.map((w) =>
       sc.uses.has(p) ? w : "0")), name);
@@ -2500,13 +2329,9 @@ function emit_fork(sc: Scope, x: Of<"Let">): void {
 
 function emit_row(sc: Scope, t: HTerm, ty: HTerm): number | null {
   const k = ty_adt(ty)?.k ?? "";
-  if (!WORDS[k]) {
-    return null;
-  }
+  if (!WORDS[k]) return null;
   const s = row_term(sc, t);
-  if (k === "F32" && term_const(s)) {
-    return Bend.u32_from_term(s, "F32");
-  }
+  if (k === "F32" && term_const(s)) return Bend.u32_from_term(s, "F32");
   const v = row_val(sc, s, ty) as number | null;
   return v === null ? null : k === "F32" ? Bend.f32_to_bits(v) : v;
 }
@@ -2519,16 +2344,16 @@ function row_term(sc: Scope, t: HTerm): HTerm {
   return emit_fold(sc, s) ?? s;
 }
 
-function row_val(sc: Scope, s: HTerm, ty: HTerm | null): Cell | null {
+function row_val(sc: Scope, s: HTerm, ty: MaybeTerm): Cell | null {
   if (term_const(s)) {
-    const c = term_strip(s) as Of<"Ctr">;
+    const c = term_strip(s) as Ctor;
     const k = ty === null ? FL.book.ctrs[c.k].f : ty_adt(ty)?.k;
     const u = k === "U32" || k === "F32" ? Bend.u32_from_term(c, k) : null;
     return u !== null ? k === "F32" ? Bend.f32_from_bits(u) : u
       : k === "Nat" ? nat_peel(c)[1] : null;
   }
   const m = term_spine(s);
-  const js = m.t.$ === "Ref" ? intr_of(m.t.k)?.JS : undefined;
+  const js = m.t.$ === "Ref" ? intr_of(m.t.k)?.[1] : undefined;
   const xs = m.args.map((a) => row_val(sc, row_term(sc, a), null));
   // an op's JS runs here if it calls nothing past EXACT
   return js === undefined || xs.includes(null)
@@ -2540,9 +2365,7 @@ function row_val(sc: Scope, s: HTerm, ty: HTerm | null): Cell | null {
 function emit_tab(sc: Scope, cells: HTerm[] | null, ty: HTerm,
   s: string): string | null {
   const vs = cells?.map((t) => emit_row(sc, t, ty));
-  if (!vs?.every((v): v is number => v !== null)) {
-    return null;
-  }
+  if (!vs?.every((v): v is number => v !== null)) return null;
   const k = ty_adt(ty)!.k;
   const key = vs.map((v) => FL.js ? js_word(k, v) : v + "ull").join(", ");
   const tab = "TAB_" + memo(FL.tabs, key, () => FL.tabs.size);
@@ -2551,7 +2374,7 @@ function emit_tab(sc: Scope, cells: HTerm[] | null, ty: HTerm,
 }
 
 function emit_match(sc: Scope, x: Of<"Mat"> | Of<"Efq">,
-  ty: HTerm | null, args: Val[], dst: Val | null): void {
+  ty: MaybeTerm, args: Val[], dst: Val | null): void {
   if (x.$ === "Efq") {
     spare_flush(sc);
     return file_push(sc, "err_post(e.mem, ERR_TAGS);", "return 0;");
@@ -2562,20 +2385,14 @@ function emit_match(sc: Scope, x: Of<"Mat"> | Of<"Efq">,
   const at = lay_at(adt, args[0]);
   const lay = word ? lay_node(adt.k) : lay_lazy(args[0], at) ? BOX : at;
   const u = val_hold(sc, val_to(sc, args[0], word ? W32 : lay), "s");
-  if (rows !== null) {
-    bind_uses(sc, self, u, rows.map(([a]) => a), adt);
-  }
+  if (rows !== null) bind_uses(sc, self, u, rows.map(([a]) => a), adt);
   const sw = u.ws[0];
   const tab = emit_tab(sc, cells, ret, sw);
-  if (tab !== null) {
-    return emit_put(sc, dst, val_new([tab], lay_of(ret)));
-  }
+  if (tab !== null) return emit_put(sc, dst, val_new([tab], lay_of(ret)));
   const is = (c: Name) => `term_aux(${sw}) == ${cid_mac(c)}`;
   const lv: [string, HTerm, (al: Scope) => Val[]][] = rows !== null
     ? rows.map(([h, j, n, f]) => [lits_cond(sw, j, n), h, () => {
-      if (!word) {
-        return [val_new([`(${sw} - ${n})`], lay)].slice(0, f);
-      }
+      if (!word) return [val_new([`(${sw} - ${n})`], lay)].slice(0, f);
       let v = val_new(lay.ks.map((_, i) => `((${sw} >> ${i}) & 1)`),
         lay.arms![adt.k][0]);
       for (let i = 0; i < j; i++) {
@@ -2584,18 +2401,19 @@ function emit_match(sc: Scope, x: Of<"Mat"> | Of<"Efq">,
       return f === 1 ? [v] : val_arm(v).slice(0, f);
     }])
     : mat_ctrs(x, adt).map(([k, h]) => {
-      if (k === "" || k === "_") {
-        return [k && mat_ops(is), h, () => [u]];
-      }
+      if (k === "" || k === "_") return [k && mat_ops(is), h, () => [u]];
       if (adt.k === "Array") {
         const el = lay_el(adt.x[0]);
         const leaf = k === "ALeaf";
         return [`blk_cls(${sw}) ${leaf ? "==" : "!="} ${lay_arr(el).lgs}`, h,
           () => {
             val_own(u);
-            return leaf ? [arr_leaf(sc, sw, el)] : emit_hold(sc,
-              [0, 1].map((hi) => `blk_half(e, ${sw}, ${hi})`), "h")
-              .map((w) => val_new([w], BOX));
+            if (!leaf) return emit_hold(sc, [0, 1].map((hi) =>
+              `blk_half(e, ${sw}, ${hi})`), "h").map((w) => val_new([w], BOX));
+            const got = arr_cells(sc, arr_loc(sc, sw), "0", el,
+              `blk_shr(${sw}) ? blk_keep(e, $) : e.mem[$]`);
+            file_push(sc, `blk_free(e, ${sw});`);
+            return [got];
           }];
       }
       return lay === BOX ? [is(k), h, (al) => node_fields(al, sw, u.rs[0], k,
@@ -2615,9 +2433,7 @@ function emit_match(sc: Scope, x: Of<"Mat"> | Of<"Efq">,
 // Arms that each open with their one alloc, of one class and in no inner
 // block, share one allocation made first: their stores become selects.
 function emit_chain(sc: Scope, arms: [string, () => void][]): void {
-  if (arms.length === 1) {
-    return arms[0][1]();
-  }
+  if (arms.length === 1) return arms[0][1]();
   const ls = sc.seg.lines;
   const at = ls.length;
   const al = new Set(arms.map(([cond, body], i) => {
@@ -2627,9 +2443,7 @@ function emit_chain(sc: Scope, arms: [string, () => void][]): void {
     sc.seg.tab++;
     body();
     sc.seg.tab--;
-    if (FL.js) {
-      return;
-    }
+    if (FL.js) return;
     return ls.slice(n).join("\n")
       .match(/^ *u64 \w+ = (heap_alloc\(e, \d+\));(?![^]*(heap_alloc|\{))/)?.[1];
   }));
@@ -2655,9 +2469,7 @@ const ID_C = RegExp(ID_WORDS.source.replace(".", "[^\\r\\n]"), "gu");
 function c_ids(src: string, m = "", use?: (p: string, k: Name) => void): string {
   return src.replace(FL.js ? ID_WORDS : ID_C, (t, p, k, at) => {
     // '#' starts a private JS name; C's ## may paste an ID macro.
-    if (!p || (FL.js && src[at - 1] === "#")) {
-      return t;
-    }
+    if (!p || (FL.js && src[at - 1] === "#")) return t;
     const q = [m === "" ? k : m + ":" + k, k].find((q) => q in FL.book.ctrs
       || q in FL.book.tlds || FL.ids.has(p + "_" + q));
     if (use) {
@@ -2761,9 +2573,7 @@ function c_header(segs: Seg[], clos: string[]): string {
   const reg = (f: string, k = n) => [...Array(k).keys()].map((i) =>
     f.replaceAll("#", String(i))).join(" ");
   const ws = reg("r#").split(" ");
-  if (n > 6) {
-    ws.splice(6, 0, "rp");
-  }
+  if (n > 6) ws.splice(6, 0, "rp");
   defs.push(`CONSTV Fid FID_T[] = { ${entries.map((s) => `{ ${[s.params.length,
     s.frame === null ? 0 : s.params.length - s.frame.at.length,
     FL.bangs.has(s.def), !forky.has(s.fid)].map(Number).join(", ")} }`)
@@ -2832,13 +2642,9 @@ export function compile_book(book: Bend.Book): string {
 // entry $$k, declared after every def as run_loop over the def, or the def.
 
 function js_call(sc: Scope, k: Name, args: HTerm[], tail = false): string {
-  if (tail) {
-    memo(FL.tails, sc.seg.def, () => new Set()).add(k);
-  }
+  if (tail) memo(FL.tails, sc.seg.def, () => new Set()).add(k);
   const tld = tld_of(k);
-  if (tld?.$ === "ADT") {
-    return "null";
-  }
+  if (tld?.$ === "ADT") return "null";
   const exprs = args.map((x) => js_expr(sc, x));
   if (k === CLO_APPLY) {
     const [f, x] = exprs;
@@ -2846,25 +2652,21 @@ function js_call(sc: Scope, k: Name, args: HTerm[], tail = false): string {
   }
   const intr = intr_of(k);
   if (intr) {
-    return tpl(intr.JS!, exprs.map((e, i) => op_bare(args[i]) ? e
+    return tpl(intr[1]!, exprs.map((e, i) => op_bare(args[i]) ? e
       : emit_hold(sc, [e], "x")[0]));
   }
-  if (!fun_runs(tld)) {
-    die("a live call into the law " + Bend.name_key(k));
-  }
+  if (!fun_runs(tld)) die("a live call into the law " + Bend.name_key(k));
   const f = name_id("$", k);
   if (def_foreign(tld) && exprs.length === fun_of(k).lays.length - 1) {
     const v = name_local(sc, "x");
     return `(${v}) => ${f}(${[...exprs, v].join(", ")})`;
   }
-  if (def_foreign(tld) || tail) {
-    return `${f}(${exprs.join(", ")})`;
-  }
+  if (def_foreign(tld) || tail) return `${f}(${exprs.join(", ")})`;
   FL.entries.add(k);
   return `${name_id("$$", k)}(${exprs.join(", ")})`;
 }
 
-function js_open(sc: Scope, x: Of<"Let">): HTerm {
+function js_open(sc: Scope, x: Let): HTerm {
   const o = term_open(x);
   let_live(x).forEach((on, j) => FL.names.set(o.ps[j].i, !on ? "null"
     : emit_hold(sc, [js_expr(sc, x.v[j])], x.k[j])[0]));
@@ -2873,7 +2675,7 @@ function js_open(sc: Scope, x: Of<"Let">): HTerm {
 
 // A constructor's tag drops its namespace (matches stay type-local); effect
 // ids and public def names keep theirs.
-function js_tag(k: Name): string {
+function js_tag(k: Name) {
   return k.slice(k.indexOf(":") + 1);
 }
 
@@ -2895,30 +2697,29 @@ function js_key(n: Name): string {
   return (n === "__proto__" ? `[${key}]` : key) + ": ";
 }
 
-function js_expr(sc: Scope, tm: HTerm, ty0: HTerm | null = null): string {
+function js_expr(sc: Scope, tm: HTerm, ty0: MaybeTerm = null): string {
   const [x, ty] = ty_peel(tm, ty0);
   switch (x.$) {
-    case "Var": {
-      return FL.names.get(x.i) ?? x.k;
-    }
+    case "Var": return FL.names.get(x.i) ?? x.k;
     case "Ref":
     case "App": {
       const m = term_spine(x);
-      if (m.k !== null) {
-        return js_call(sc, m.k, m.xs);
+      if (m.k !== null) return js_call(sc, m.k, m.xs);
+      if (m.t.$ !== "Ref") return js_expr(sc, m.h, ty);
+      const y = call_eta(x);
+      if (y) return js_expr(sc, y, ty);
+      const { k } = m.t;
+      if (intr_of(k)?.[0] === null) {
+        const el = lay_el(m.all[0]);
+        if (k === "Array.new") return js_call(sc, k, [...m.args,
+          Bend.Lit("U32", lay_arr(el).lgs),
+          Bend.Lit("U32", Number(ty_adt(m.all[0])?.k === "U32"))]);
       }
-      const y = call_eta(x) ?? (m.t.$ !== "Ref" ? m.h : null);
-      if (y !== null) {
-        return js_expr(sc, y, ty);
-      }
-      return js_call(sc, m.t.k, intr_of(m.t.k)?.C === null ? [...m.args,
-        Bend.Lit("U32", lay_arr(lay_el(m.all[0])).lgs)] : m.args);
+      return js_call(sc, k, m.args);
     }
     case "Ctr": {
       const [adt, u] = ctr_adt(x, ty);
-      if (u !== null) {
-        return js_word(adt.k, u);
-      }
+      if (u !== null) return js_word(adt.k, u);
       if ((adt.k === "Char" || adt.k === "String") && term_const(x)) {
         return JSON.stringify(js_text(x));
       }
@@ -2928,17 +2729,16 @@ function js_expr(sc: Scope, tm: HTerm, ty0: HTerm | null = null): string {
           : `nat_chk(${js_expr(sc, b, adt)} + ${n})`;
       }
       const exprs = ctr_flds(x).map((f) => js_expr(sc, f));
-      const native = OPTIMIZED[adt.k];
-      if (native) {
-        return tpl(native[x.k].intr, exprs);
+      if (x.k === "ALeaf" && ty_adt(adt.x[0])?.k === "U32") {
+        return `Uint32Array.of(${exprs[0]})`;
       }
+      const native = OPTIMIZED[adt.k];
+      if (native) return tpl(native[x.k][0], exprs);
       const fs = ctr_live(FL.book.ctrs[x.k]);
       return `{$: "${js_tag(x.k)}"${exprs.map((z, j) =>
         ", " + js_key(fs[j][1]) + z).join("")}}`;
     }
-    case "Let": {
-      return js_expr(sc, js_open(sc, x), ty);
-    }
+    case "Let": return js_expr(sc, js_open(sc, x), ty);
     case "Lam":
     case "Mat":
     case "Efq": {
@@ -2957,13 +2757,11 @@ function js_expr(sc: Scope, tm: HTerm, ty0: HTerm | null = null): string {
         block(cl, `return (${arg}) => {`, () => js_func(cl, x, ty, [arg])));
       return `run_clo(${name}(${ps}))`;
     }
-    default: {
-      return "null";
-    }
+    default: return "null";
   }
 }
 
-function js_func(sc: Scope, tm: HTerm, ty0: HTerm | null,
+function js_func(sc: Scope, tm: HTerm, ty0: MaybeTerm,
   args: string[]): void {
   const [x, ty] = ty_peel(tm, ty0);
   if (args.length === 0 && fun_live(x, ty)) {
@@ -2975,14 +2773,10 @@ function js_func(sc: Scope, tm: HTerm, ty0: HTerm | null,
     const { ps: [v], b } = term_open(x);
     const k = e === "null" || FL.locals.has(e) ? e : name_local(sc, x.k);
     FL.names.set(v.i, k);
-    if (k !== e && rest_use([b], v) > 0) {
-      file_push(sc, `const ${k} = ${e};`);
-    }
+    if (k !== e && rest_use([b], v) > 0) file_push(sc, `const ${k} = ${e};`);
     return js_func(sc, b, all.B(v), rest);
   }
-  if (mat_head(x)) {
-    return js_match(sc, x, ty, args);
-  }
+  if (mat_head(x)) return js_match(sc, x, ty, args);
   if (x.$ === "Let" || args.length > 0) {
     return js_func(sc, x.$ === "Let" ? js_open(sc, x) : term_eta(x, ty!, 1),
       ty, args);
@@ -2998,17 +2792,13 @@ function js_func(sc: Scope, tm: HTerm, ty0: HTerm | null,
     : js_call(sc, ck.k, ck.xs, true)};`);
 }
 
-function js_match(sc: Scope, x: HTerm, ty: HTerm | null, args: string[]): void {
-  if (x.$ === "Efq") {
-    return file_push(sc, `throw "bend: ${ERRS[2]}";`);
-  }
+function js_match(sc: Scope, x: HTerm, ty: MaybeTerm, args: string[]): void {
+  if (x.$ === "Efq") return file_push(sc, `throw "bend: ${ERRS[2]}";`);
   const s = emit_alias(sc, args[0], "t");
   const self = probe(s);
   const { adt, ret, rows, cells } = mat_rows(sc, x, ty, self);
   const tab = emit_tab(sc, cells, ret, s);
-  if (tab !== null) {
-    return file_push(sc, `return ${tab};`);
-  }
+  if (tab !== null) return file_push(sc, `return ${tab};`);
   const bits = adt.k === "F32" ? `f32_bits(${s})` : s;
   const wd = (j: number) => `u32_to_word(${bits})` + "[\"tail\"]".repeat(j);
   const native = OPTIMIZED[adt.k];
@@ -3018,17 +2808,15 @@ function js_match(sc: Scope, x: HTerm, ty: HTerm | null, args: string[]): void {
       adt.k === "Nat" ? [`(${s} - ${v})`].slice(0, f)
       : f === 1 ? [wd(b)] : [wd(b) + "[\"head\"]", wd(b + 1)].slice(0, f)])
     : mat_ctrs(x, adt).map(([k, h]) => {
-      if (k === "" || k === "_") {
-        return [k && mat_ops(is), h, [s]];
-      }
+      if (k === "" || k === "_") return [k && mat_ops(is), h, [s]];
       if (!native) {
         return [is(k), h, ctr_live(FL.book.ctrs[k]).map(([, f]) =>
           `${s}["${f}"]`)];
       }
       const [arm, n] = k === "Chr" ? arm_self(h, 1, self, ([p]) =>
         Bend.Ctr("Chr", [p])) : [h, Infinity];
-      return [tpl(native[k].cond ?? "", [s]), arm, (native[k].elim ?? [])
-        .slice(0, n).map((e) => tpl(e, [s]))];
+      const [, cond = "", fields = []] = native[k];
+      return [tpl(cond, [s]), arm, fields.slice(0, n).map((e) => tpl(e, [s]))];
     });
   emit_chain(sc, lv.map(([c, h, fs]) => [c, () =>
     js_func(sc, h, null, [...fs, ...args.slice(1)])]));
@@ -3043,9 +2831,7 @@ function js_def(k: Name, def: Bend.Def): void {
   const params = loop.length > 0 ? [...Array(Math.max(...loop.map((d) =>
     fun_of(d).live.length))).keys()].map((i) => "$" + i)
     : live.map(([, x]) => name_local(sc, x));
-  if (def_foreign(def)) {
-    params.push(name_local(sc, "k"));
-  }
+  if (def_foreign(def)) params.push(name_local(sc, "k"));
   block(sc, `function ${name_id("$", k)}(${params.join(", ")}) {`, () => {
     if (def_foreign(def)) {
       const K = ty_wnf(tele_unbind(def.T).doms.at(-1)![2]);
@@ -3054,13 +2840,9 @@ function js_def(k: Name, def: Bend.Def): void {
         }], kont: (x) => ${params.at(-1)}(${host(K?.$ === "All" ? K.A : null,
         "x", false)}) };`);
     }
-    if (loop.length === 0) {
-      return js_func(sc, h!, def.T, params);
-    }
+    if (loop.length === 0) return js_func(sc, h!, def.T, params);
     const pc = loop.length > 1;
-    if (pc) {
-      file_push(sc, `let $pc = ${loop.indexOf(k)};`);
-    }
+    if (pc) file_push(sc, `let $pc = ${loop.indexOf(k)};`);
     block(sc, pc ? "for (;;) switch ($pc) {" : "for (;;) {", () =>
       loop.forEach((d, i) => {
         const fx = { ...sc, fresh: new Map(), fuel: { n: FOLD_FUEL } };
@@ -3076,7 +2858,7 @@ function js_def(k: Name, def: Bend.Def): void {
 
 // Across a host edge nat_in checks a Nat, a U32 is masked; text gets U+FFFD
 // for non-scalars.
-function host(A: HTerm | null, x: string, out: boolean): string {
+function host(A: MaybeTerm, x: string, out: boolean): string {
   const k = ty_adt(A)?.k;
   return k === "Char" || k === "String" ? `str_${out ? "out" : "in"}(${x})`
     : out ? x : k === "Nat" ? `nat_in(${x})`
@@ -3740,9 +3522,7 @@ INLINE u32 cls_fit(u32 words) {
 OUTLINE void heap_hand(Env e, u32 cls) {
   bool large = (1ull << cls) >= CAP_WORDS;
   u64 cold = large ? ALC_AT(e, cls) : ALC_COLD(e, cls);
-  if (cold) {
-    bank_push(e.mem, cls, cold);
-  }
+  if (cold) bank_push(e.mem, cls, cold);
   ALC_COLD(e, cls) = large ? 0 : ALC_AT(e, cls);
   ALC_AT(e, cls)   = ALC_LEN(e, cls) = 0;
 }
@@ -3754,9 +3534,7 @@ OUTLINE u64 heap_alloc_miss(Env e, u32 cls) {
     got = ALC_COLD(e, cls);
     ALC_COLD(e, cls) = 0;
   }
-  if (!got) {
-    got = bank_pop(H, cls);
-  }
+  if (!got) got = bank_pop(H, cls);
   u32 n = got ? KEEP(cls) : cls < NCLS ? QUANTUM >> cls : 1;
   if (!got) {
     u32 pages = (n << cls) >> PAGE_BITS;
@@ -3787,9 +3565,7 @@ INLINE u64 heap_alloc(Env e, u32 cls) {
 }
 
 INLINE void heap_free(Env e, u32 cls, u64 loc) {
-  if (err_peek(e.mem)) {
-    return;
-  }
+  if (err_peek(e.mem)) return;
 #ifdef BEND_POISON
   for (u64 i = 1; i < 1ull << cls; i += 1) {
     e.mem[loc + i] = RFC_BIT | TAG_CTR << 56 | LOC_MASK;
@@ -3798,15 +3574,11 @@ INLINE void heap_free(Env e, u32 cls, u64 loc) {
   e.mem[loc]       = ALC_AT(e, cls);
   ALC_AT(e, cls)   = loc;
   ALC_LEN(e, cls) += 1ull << cls;
-  if (!DEVICE && ALC_LEN(e, cls) >= KEEP_WORDS) {
-    heap_hand(e, cls);
-  }
+  if (!DEVICE && ALC_LEN(e, cls) >= KEEP_WORDS) heap_hand(e, cls);
 }
 
 INLINE void spare_free(Env e, u32 cls, u64 loc) {
-  if (loc >= HEAP_OFF) {
-    heap_free(e, cls, loc);
-  }
+  if (loc >= HEAP_OFF) heap_free(e, cls, loc);
 }
 
 // Term
@@ -3862,9 +3634,7 @@ INLINE Term rfc_seal(Env e, Term t) {
 
 INLINE void rfc_bump(Env e, u64 r, u32 k) {
   u32 c = a32_add(a32_at(e.mem, r), k);
-  if ((c & RFC_CNT) >= RFC_CNT - k) {
-    err_post(e.mem, ERR_CNTS);
-  }
+  if ((c & RFC_CNT) >= RFC_CNT - k) err_post(e.mem, ERR_CNTS);
 }
 
 INLINE Term term_keep(Env e, Term t, u32 k) {
@@ -3872,9 +3642,7 @@ INLINE Term term_keep(Env e, Term t, u32 k) {
     rfc_bump(e, term_loc(t), k);
     return t;
   }
-  if (term_triv(t)) {
-    return t;
-  }
+  if (term_triv(t)) return t;
   return rfc_wrap(e, t, 1 + k);
 }
 
@@ -3891,9 +3659,7 @@ INLINE u64 term_peek(DEV u64* H, Term t) {
 INLINE u64 map_bit(Env e, Term key, u64 pos) {
   for (u64 i = pos / 33; term_aux(key) == CID(SCon); i -= 1) {
     u64 at = term_peek(e.mem, key), off = pos % 33;
-    if (i == 0) {
-      return off == 0 || ((u32)e.mem[at] >> (32 - off) & 1);
-    }
+    if (i == 0) return off == 0 || ((u32)e.mem[at] >> (32 - off) & 1);
     key = e.mem[at + 1];
   }
   return 0;
@@ -3967,9 +3733,7 @@ FAR void term_drop(Env e, Term t) {
       }
     }
     for (;;) {
-      if (err_spun(e, &step) || cur == 0) {
-        return;
-      }
+      if (err_spun(e, &step) || cur == 0) return;
       u64  loc = cur & LOC_MASK;
       u32  i   = (u8)(cur >> 40);
       u32  n   = (u8)(cur >> 48);
@@ -3988,12 +3752,8 @@ FAR void term_drop(Env e, Term t) {
         cur = H[loc];
         heap_free(e, cls, loc);
       } else {
-        if (arr && j) {
-          H[loc + 1] = (u64)n << 32 | (j + 1);
-        }
-        if (!arr || i < 2) {
-          cur += 1ull << 40;
-        }
+        if (arr && j) H[loc + 1] = (u64)n << 32 | (j + 1);
+        if (!arr || i < 2) cur += 1ull << 40;
       }
       if (!term_triv(c)) {
         t = c;
@@ -4004,9 +3764,7 @@ FAR void term_drop(Env e, Term t) {
 }
 
 INLINE void term_sink(Env e, Term t) {
-  if (!term_triv(t)) {
-    term_drop(e, t);
-  }
+  if (!term_triv(t)) term_drop(e, t);
 }
 
 // Inlined, M1 Metal runs wrong (#1954).
@@ -4066,30 +3824,54 @@ INLINE DEV u32a* blk_ptr(DEV u64* H, u64 loc, u32 i) {
 }
 
 INLINE Term blk_read(DEV u64* H, bool arr, u64 loc, u32 i) {
-  if (arr) {
-    return H[loc + i];
-  }
-  return (u64)*blk_ptr(H, loc, i);
+  return arr ? H[loc + i] : *blk_ptr(H, loc, i);
 }
 
 INLINE void blk_write(DEV u64* H, bool arr, u64 loc, u32 i, Term v) {
-  if (arr) {
-    H[loc + i] = v;
-  } else {
-    *blk_ptr(H, loc, i) = (u32)v;
-  }
+  if (arr) H[loc + i] = v;
+  else *blk_ptr(H, loc, i) = (u32)v;
 }
 
-INLINE u32 blk_at(Term a, u64 i, u32 lgs) {
-  return ((u32)i & (u32)((1ull << (blk_cls(a) - lgs)) - 1)) << lgs;
+INLINE u32 blk_at(Term a, u32 i, u32 lgs) {
+  return (i & ((1u << (blk_cls(a) - lgs)) - 1)) << lgs;
+}
+
+INLINE u32 blk_find(DEV u64* H, Term a, u32 i, u32 to, u32 b) {
+  u64 cap = 4ull << blk_cls(a);
+  u32 end = to < cap ? to : (u32)cap;
+  if (i >= end || b > 255) return to;
+  DEV u32a* p = blk_ptr(H, blk_loc(H, a), 0);
+#if DEVICE || __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
+  for (; i < end; i += 1) {
+    if ((u8)(p[i / 4] >> (i % 4 * 8)) == b) return i;
+  }
+  return to;
+#else
+  u8* hit = memchr((u8*)p + i, b, end - i);
+  return hit ? (u32)(hit - (u8*)p) : to;
+#endif
+}
+
+INLINE bool blk_equal(DEV u64* H, Term a, Term b, u32 i, u32 n) {
+  if (!n) return true;
+  u64 end = (u64)i + n;
+  if (end > (1u << blk_cls(a)) || end > (1u << blk_cls(b))) return false;
+  DEV u32a* x = blk_ptr(H, blk_loc(H, a), i);
+  DEV u32a* y = blk_ptr(H, blk_loc(H, b), i);
+#if DEVICE
+  for (u32 j = 0; j < n; j += 1) {
+    if (x[j] != y[j]) return false;
+  }
+  return true;
+#else
+  return memcmp(x, y, 4ull * n) == 0;
+#endif
 }
 
 INLINE Term blk_keep(Env e, u64 at) {
   Term w = e.mem[at];
   Term v = term_keep(e, w, 1);
-  if (v != w) {
-    e.mem[at] = v;
-  }
+  if (v != w) e.mem[at] = v;
   return v;
 }
 
@@ -4128,7 +3910,8 @@ INLINE Term blk_node(Env e, Term l, Term r) {
   u64 pr = blk_loc(H, r);
   BLK_ALLOC(n, arr ? c + 1 : c)
   if (!arr && c == 0) {
-    H[n] = (u64)*blk_ptr(H, pl, 0) | ((u64)*blk_ptr(H, pr, 0) << 32);
+    *blk_ptr(H, n, 0) = *blk_ptr(H, pl, 0);
+    *blk_ptr(H, n, 1) = *blk_ptr(H, pr, 0);
   } else {
     u64 cw = 1ull << blk_span(l);
     blk_fill(e, n, pl, cw, arr && blk_shr(l));
@@ -4156,9 +3939,7 @@ INLINE Term blk_half(Env e, Term a, u32 hi) {
   } else {
     blk_fill(e, n, src + ((u64)hi << cw), 1ull << cw, arr && blk_shr(a));
   }
-  if (hi) {
-    blk_free(e, a);
-  }
+  if (hi) blk_free(e, a);
   return term_blk(arr, c, n);
 }
 
@@ -5986,16 +5767,12 @@ function nat_divmod(a, b) {
 }
 
 function nat_chk(n) {
-  if (n > 281474976710655) {
-    throw "bend: ${ERRS[5]}";
-  }
+  if (n > 281474976710655) throw "bend: ${ERRS[5]}";
   return n;
 }
 
 function nat_in(n) {
-  if (!Number.isInteger(n) || n < 0 || n > 2 ** 53) {
-    throw "bend: ${ERRS[10]}";
-  }
+  if (!Number.isInteger(n) || n < 0 || n > 2 ** 53) throw "bend: ${ERRS[10]}";
   return n;
 }
 
@@ -6038,9 +5815,7 @@ function char_code(s) {
 function string_contains(s, p) {
   // A match starts at a Char, not inside a packed U32 code.
   for (let at = 0; at <= s.length; at += char_len(s, at)) {
-    if (s.startsWith(p, at)) {
-      return true;
-    }
+    if (s.startsWith(p, at)) return true;
   }
   return false;
 }
@@ -6056,18 +5831,49 @@ function str_in(s) {
 // Array
 // =====
 
-function array_new(d, v, lgs) {
-  if (d > 31 - lgs) {
-    throw "bend: ${ERRS[8]}";
-  }
-  return Array(2 ** d).fill(v);
+function array_new(d, v, lgs, words) {
+  if (d > 31 - lgs) throw "bend: ${ERRS[8]}";
+  return new (words ? Uint32Array : Array)(2 ** d).fill(v);
 }
 
 function array_node(a, b) {
-  if (a.length !== b.length) {
-    throw "bend: ${ERRS[2]}";
+  if (a.length !== b.length) throw "bend: ${ERRS[2]}";
+  if (Array.isArray(a) && Array.isArray(b)) return a.concat(b);
+  const c = new Uint32Array(2 * a.length);
+  c.set(a);
+  c.set(b, a.length);
+  return c;
+}
+
+// JS callers can also supply plain arrays or views into larger buffers.
+const little = new Uint8Array(Uint32Array.of(1).buffer)[0];
+
+function array_find(a, i, to, b) {
+  const end = Math.min(to, 4 * a.length);
+  if (i >= end || b > 255) return to;
+  if (little && a instanceof Uint32Array) {
+    const j = new Uint8Array(a.buffer, a.byteOffset, end).indexOf(b, i);
+    return j < 0 ? to : j;
   }
-  return a.concat(b);
+  for (; i < end; i++) {
+    if ((a[i >>> 2] >>> (i % 4 * 8) & 255) === b) return i;
+  }
+  return to;
+}
+
+function array_equal(a, b, i, n) {
+  if (!n) return true;
+  const end = i + n;
+  if (end > a.length || end > b.length) return false;
+  if (typeof Buffer !== "undefined"
+    && a instanceof Uint32Array && b instanceof Uint32Array) {
+    const view = x => Buffer.from(x.buffer, x.byteOffset + i * 4, n * 4);
+    return view(a).equals(view(b));
+  }
+  for (; i < end; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
 }
 
 function array_swap(a, i, v) {
@@ -6112,9 +5918,7 @@ function io_eff(k, run) {
   if (arguments.length > 2) {
     throw new Error("bend: " + k + " takes no need: an effect that waits parks itself");
   }
-  if (k in $0eff) {
-    throw new Error("bend: two effects register " + k);
-  }
+  if (k in $0eff) throw new Error("bend: two effects register " + k);
   $0eff[k] = run;
 }
 `.slice(1);
@@ -6178,14 +5982,10 @@ function io_out(fd, data) {
   for (let at = 0; at < data.length;) {
     try {
       const n = fs.writeSync(fd, data.subarray(at));
-      if (n === 0) {
-        throw "no progress";
-      }
+      if (n === 0) throw "no progress";
       at += n;
     } catch (e) {
-      if (e.code === "EAGAIN" || e.code === "EINTR") {
-        continue;
-      }
+      if (e.code === "EAGAIN" || e.code === "EINTR") continue;
       // Bun ignores SIGPIPE until a listener comes and goes.
       if (e.code === "EPIPE") {
         process.on("SIGPIPE", () => {}).removeAllListeners("SIGPIPE")
@@ -6205,18 +6005,12 @@ function io_out(fd, data) {
 let io_held = null;
 
 function io_std(data) {
-  if (data.length === 0) {
-    return;
-  }
+  if (data.length === 0) return;
   io_held ??= !require("tty").isatty(1) && [];
-  if (!io_held) {
-    return io_out(1, data);
-  }
+  if (!io_held) return io_out(1, data);
   io_held.push(data);
   io_held.n = (io_held.n ?? 0) + data.length;
-  if (io_held.n >= 65536) {
-    io_sync();
-  }
+  if (io_held.n >= 65536) io_sync();
 }
 
 function io_sync() {
@@ -6318,9 +6112,7 @@ function io_unlist(xs) {
 function io_addr(host, port) {
   const part = host.split(".");
   const deci = (p) => /^(0|[1-9]\d{0,2})$/.test(p) && Number(p) < 256;
-  if (port > 65535 || part.length !== 4 || !part.every(deci)) {
-    return null;
-  }
+  if (port > 65535 || part.length !== 4 || !part.every(deci)) return null;
   const b = new Uint8Array(16);
   b.set([...io_sys().mac ? [16, 2] : [2, 0], port >> 8, port & 255,
     ...part.map(Number)]);
@@ -6357,9 +6149,7 @@ function io_wait(io, block) {
   }
   if (sys?.select(top + 1, sys.ptr(set), sys.ptr(set, len), null,
     ms < 0 ? null : sys.ptr(tv)) < 0) {
-    if (sys.errno() !== 4) {
-      throw "bend: the poller failed";
-    }
+    if (sys.errno() !== 4) throw "bend: the poller failed";
     set.fill(0);
   }
   const now = performance.now();
@@ -6369,9 +6159,7 @@ function io_wait(io, block) {
   io.waits = todo.filter((w) => !due(w));
   for (const w of todo.filter(due)) {
     const x = w.more();
-    if (x !== undefined) {
-      io_push(w.k, x, false, io);
-    }
+    if (x !== undefined) io_push(w.k, x, false, io);
   }
 }
 
@@ -6391,9 +6179,7 @@ function io_run(m) {
     let look = 0;
     for (let n = 0;; n += 1) {
       if (io.runs.length === 0) {
-        if (io.live === 0) {
-          return 0;
-        }
+        if (io.live === 0) return 0;
         if (io.waits.length === 0) {
           io_errs("bend: deadlock: every computation waits on a channel");
           return 1;
@@ -6424,13 +6210,9 @@ function io_run(m) {
           return op.code;
         }
         const run = $0eff[op.$];
-        if (run === undefined) {
-          throw "bend: no effect registers " + op.$;
-        }
+        if (run === undefined) throw "bend: no effect registers " + op.$;
         const x = run(...op.args, op.kont);
-        if (x === undefined) {
-          break;
-        }
+        if (x === undefined) break;
         if (left === 1) {
           io_push(op.kont, x, false, io);
           break;
