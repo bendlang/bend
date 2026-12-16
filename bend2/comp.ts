@@ -2698,7 +2698,7 @@ function effect_src(k: Name, tld: Bend.Def & { i: string[] }): void {
 
 // A segment may fork if one it reaches does; Clo~apply reaches every
 // closure. The device holds what bangs reach (every closure, if a bang may
-// take one). rp pads the host's twelfth slot, freeing rax for the tail call.
+// take one). rp pads slot 12 (rax: tail calls), rq slot 23 (arm64's x9: probe).
 // WL_LOAD is a ladder: clang is O(n^2) on a fallthrough switch.
 
 function c_units(): Unit[] {
@@ -2761,9 +2761,8 @@ function c_header(segs: Seg[], clos: string[]): string {
   const reg = (f: string, k = n) => [...Array(k).keys()].map((i) =>
     f.replaceAll("#", String(i))).join(" ");
   const ws = reg("r#").split(" ");
-  if (n > 6) {
-    ws.splice(6, 0, "rp");
-  }
+  if (n > 6) ws.splice(6, 0, "rp");
+  if (n > 16) ws.splice(17, 0, "rq");
   defs.push(`CONSTV Fid FID_T[] = { ${entries.map((s) => `{ ${[s.params.length,
     s.frame === null ? 0 : s.params.length - s.frame.at.length,
     FL.bangs.has(s.def), !forky.has(s.fid)].map(Number).join(", ")} }`)
