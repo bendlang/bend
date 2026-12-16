@@ -78,6 +78,10 @@ type Array<-T: Type> is Type:
   ALeaf{value: T}
   ANode{xs: Array<T>, ys: Array<T>}
 
+type ReadOnly<-T: Data> is Data:
+  RLeaf{value: T}
+  RNode{xs: ReadOnly<T>, ys: ReadOnly<T>}
+
 type Image is Data:
   Pix{color: U32}
   Qua{tl: Image, tr: Image, bl: Image, br: Image}
@@ -2865,6 +2869,33 @@ def Array.clone(-T: Data, a: Array<T>) -> Array<T> & Array<T>:
     case ANode{xs, ys}:
       Array.clone.node(T, Array.clone(T, xs), Array.clone(T, ys))
 
+# Freeze consumes the owner. A +view can go down both sides of a parallel
+# let; get wraps its index just like Array.get. The compiled view shares
+# one flat block. Freeze is O(1) for U32 and F32; boxed cells need a pass
+# to prepare their reference counts before any readers start.
+def Array.freeze(-T: Data, a: Array<T>) -> ReadOnly<T>:
+  match a:
+    case ALeaf{x}:
+      RLeaf{x}
+    case ANode{xs, ys}:
+      RNode{Array.freeze(T, xs), Array.freeze(T, ys)}
+
+# Thaw produces an independent owner. Native code reuses the block if
+# this is its last reader, otherwise it copies. JS always copies on thaw.
+def ReadOnly.thaw(-T: Data, a: ReadOnly<T>) -> Array<T>:
+  match a:
+    case RLeaf{x}:
+      ALeaf{x}
+    case RNode{xs, ys}:
+      ANode{ReadOnly.thaw(T, xs), ReadOnly.thaw(T, ys)}
+
+# The result may keep the view, even inside a closure.
+def Array.borrow(-T: Data, -R: Type, a: Array<T>, f: ReadOnly<T> -> R) ->
+  Array<T> & R:
+  +view = Array.freeze(T, a)
+  r = f(view)
+  (ReadOnly.thaw(T, view), r)
+
 # A fork is two handles to one array in O(1). Both read and write the
 # same cells, so racing writes go through the atomics; a match on a
 # handle copies its part, as a clone does. An atomic takes an Array<U32>
@@ -2969,6 +3000,12 @@ def Array.get.at(-T: Data, i: U32, an: Array<T> & U32) -> Array<T> & T:
 
 def Array.get(-T: Data, a: Array<T>, +i: U32) -> Array<T> & T:
   Array.get.at(T, i, Array.size(T, a))
+
+def ReadOnly.size(-T: Data, a: ReadOnly<T>) -> U32:
+  Pair.snd(Array<T>, U32, Array.size(T, ReadOnly.thaw(T, a)))
+
+def ReadOnly.get(-T: Data, a: ReadOnly<T>, i: U32) -> T:
+  Pair.snd(Array<T>, T, Array.get(T, ReadOnly.thaw(T, a), i))
 
 # A read at an index the caller promises is below the block's capacity: it
 # skips the wrap mask. @unsafe, like Array.fork; only reads.
