@@ -130,18 +130,21 @@ const ERRS = ("|*|*|out of memory: run again with a bigger span, as in"
 // Operations
 // ----------
 
-// Array operations have no C text: arr_op lays them out by element.
+// Use Base for undefined and arr_op for null.
 
 const CMPS = "is_eq:==:=== is_ne:!=:!== is_lt:< is_le:<= is_gt:> is_ge:>=";
 
 const AT = "$0[$1 & $0.length - 1]";
+
+const DIV = "($1 == 0 ? 0 : $0 / $1)";
+
+const MOD = "($1 == 0 ? $0 : $0 % $1)";
 
 const OPERATIONS: Record<string, Intr> = Object.setPrototypeOf({
   ...tpl_ops("U32.", "add:+ sub:- and:& or:| xor:^",
     "U32_BIN($0, $o, $1)", "(($0 $o $1) >>> 0)"),
   ...tpl_ops("U32.", CMPS, "U32_BIN($0, $o, $1)", "($0 $o $1)"),
   "U32.mul": { C: "U32_BIN($0, *, $1)", JS: "(Math.imul($0, $1) >>> 0)" },
-  // C only: intr_of skips an op with no JS, so JS runs Base's
   "U32.pow": { C: "u32_pow($0, $1)" },
   "U32.log2": { C: "(31 - clz((u32)$0 | 1))" },
   "U32.popcount": { C: "popcount((u32)$0)" },
@@ -205,10 +208,9 @@ const OPERATIONS: Record<string, Intr> = Object.setPrototypeOf({
   ...tpl_ops("Nat.", "sub", "($0 < $1 ? 0 : $0 - $1)"),
   ...tpl_ops("Nat.", "is_lt", "($0 < $1)"),
   ...tpl_ops("Nat.", "min:< max:>", "($0 $o $1 ? $0 : $1)"),
-  "Nat.divmod": {
-    C:  ["($1 == 0 ? 0 : $0 / $1)", "($1 == 0 ? $0 : $0 % $1)"],
-    JS: "nat_divmod($0, $1)",
-  },
+  "Nat.div": { C: DIV },
+  "Nat.mod": { C: MOD },
+  "Nat.divmod": { C: [DIV, MOD], JS: "nat_divmod($0, $1)" },
   ...tpl_ops("Bool.", "or:|:|| xor:^:!==", "(($0) $o ($1))", "($0 $o $1)"),
   "String.append": { JS: "($0 + $1)" },
   "String.contains": { JS: "string_contains($0, $1)" },

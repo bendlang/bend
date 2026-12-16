@@ -984,19 +984,16 @@ def Nat.max_ge_r(a, b):
     case 1n+ap 1n+bp:
       Nat.max_ge_r(ap, bp)
 
-# Nat.div and Nat.mod drop the other half of Nat.divmod as a Nat, which costs
-# nothing, so C computes one division (Pair.fst and Pair.snd would drop it
-# as a generic value, with a test that reads it)
+# Nat.div and Nat.mod must unfold to Pair.fst and Pair.snd even when
+# Nat.divmod is stuck. The C compiler emits only the requested result.
 def Nat.div.go(p: Nat & Nat) -> Nat:
-  (q, r) = p
-  q
+  Pair.fst(Nat, Nat, p)
 
 def Nat.div(a: Nat, b: Nat) -> Nat:
   Nat.div.go(Nat.divmod(a, b))
 
 def Nat.mod.go(p: Nat & Nat) -> Nat:
-  (q, r) = p
-  r
+  Pair.snd(Nat, Nat, p)
 
 def Nat.mod(a: Nat, b: Nat) -> Nat:
   Nat.mod.go(Nat.divmod(a, b))
