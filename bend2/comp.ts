@@ -52,6 +52,12 @@ type Spine = {
 
 type HTerm = Bend.HTerm;
 
+type MaybeTerm = HTerm | null;
+
+type Var = Of<"Var">;
+
+type Let = Of<"Let">;
+
 type Name = Bend.Name;
 
 type File = ReturnType<typeof file_new>;
@@ -60,7 +66,7 @@ type Scope = {
   seg: Seg;
   fresh: Map<string, number>;
   spares: Spare[];
-  uses: Map<Of<"Var">, Bind>;
+  uses: Map<Var, Bind>;
   rest: HTerm[];
   def: Name;
   fuel: { n: number };
@@ -74,7 +80,7 @@ type Of<K> = Extract<HTerm, { $: K }>;
 
 type Row = [HTerm, number, number, number];
 
-type Open = { ps: Of<"Var">[]; b: HTerm };
+type Open = { ps: Var[]; b: HTerm };
 
 type Cell = number | boolean;
 
@@ -85,7 +91,7 @@ type Dom = [Bend.Quant, Name, HTerm];
 type Unit = { name: string; segs: Seg[]; n: number; lent: Set<string>;
   lends: [string, string][]; clos: Set<string>; emit: () => void };
 
-type Fun = { n: number; h: HTerm | null; live: Dom[]; lays: Lay[]; ret: Lay };
+type Fun = { n: number; h: MaybeTerm; live: Dom[]; lays: Lay[]; ret: Lay };
 
 // Constants
 // =========
@@ -287,7 +293,7 @@ const SHIMS = "sqrt exp log log2 log10 sin cos tan pow fmod".split(" ")
 // Caches
 // ------
 
-export const PROBES: Of<"Var">[] = [];
+export const PROBES: Var[] = [];
 
 const DUMMY = probe("~");
 
@@ -343,7 +349,7 @@ function tpl(t: string, xs: string[]): string {
   return t.replace(/\$(\d)/g, (_, i) => xs[i]);
 }
 
-function nat_peel(t: HTerm, step = (s: HTerm) => s): [HTerm | null, number] {
+function nat_peel(t: HTerm, step = (s: HTerm) => s): [MaybeTerm, number] {
   let s = Bend.term_strip(step(t));
   let n = 0;
   for (; s.$ === "Ctr" && s.k === "Succ"; n++) {
@@ -356,8 +362,8 @@ function nat_peel(t: HTerm, step = (s: HTerm) => s): [HTerm | null, number] {
 // Probe
 // =====
 
-function probe(k: Name): Of<"Var"> {
-  const p = Bend.Var(k, PROBES.length) as Of<"Var">;
+function probe(k: Name): Var {
+  const p = Bend.Var(k, PROBES.length) as Var;
   PROBES.push(p);
   return p;
 }
@@ -381,8 +387,8 @@ function term_same(a: HTerm, b: HTerm, d = 1 << 29): boolean {
       && term_same(x.m, y.m, d) : key(x) === key(y);
 }
 
-function probe_of(t: HTerm): Of<"Var"> {
-  return PROBES[(t as Of<"Var">).i];
+function probe_of(t: HTerm): Var {
+  return PROBES[(t as Var).i];
 }
 
 // Graph
@@ -402,7 +408,7 @@ function graph_close<K>(set: Set<K>, edges: K[][]): Set<K> {
 // word. A spine calls its def on as many live arguments as it has
 // parameters, else Clo~apply over the outermost live one.
 
-function lit_call(s: Of<"Lit">): HTerm | null {
+function lit_call(s: Of<"Lit">): MaybeTerm {
   return s.k === "Nat" && s.v > Bend.NAT_LITERAL_MAX
     ? Bend.App(Bend.Ref("U32.to_nat"), Bend.Lit("U32", s.v)) : null;
 }
@@ -417,22 +423,22 @@ function term_strip(t: HTerm): HTerm {
   return term_force(Bend.term_strip(t));
 }
 
-function term_open(t: Of<"Lam"> | Of<"Let">): Open {
+function term_open(t: Of<"Lam"> | Let): Open {
   return memo(FL.opens, t, () => {
     const ps = (t.$ === "Lam" ? [t.k] : t.k).map(probe);
     return { ps, b: t.$ === "Lam" ? t.f(ps[0]) : t.f(ps) };
   });
 }
 
-function let_open(ps: Of<"Var">[], vs: HTerm[], b: HTerm,
-  q?: Bend.Quant[]): Of<"Let"> {
+function let_open(ps: Var[], vs: HTerm[], b: HTerm,
+  q?: Bend.Quant[]): Let {
   const l = Bend.Let(ps.map((p) => p.k), ps.map(() => 0), vs,
-    () => die("a pre-opened let"), undefined, q) as Of<"Let">;
+    () => die("a pre-opened let"), undefined, q) as Let;
   FL.opens.set(l, { ps, b });
   return l;
 }
 
-function let_live(t: Of<"Let">): boolean[] {
+function let_live(t: Let): boolean[] {
   const o = term_open(t);
   return o.ps.map((p) => rest_use([o.b], p) > 0);
 }
@@ -471,7 +477,7 @@ function term_eta(t: HTerm, T: HTerm, n: number): HTerm {
     term_eta(Bend.App(t, y), ty_all(T).B(y), n - 1)), T);
 }
 
-function call_eta(t: HTerm): HTerm | null {
+function call_eta(t: HTerm): MaybeTerm {
   const m = term_spine(t);
   const f = m.t.$ === "Ref" && fun_of(m.t.k);
   return !f || m.args.length >= f.live.length
@@ -520,12 +526,12 @@ function term_uses(tm: HTerm): Bend.PMap<number> {
   });
 }
 
-function rest_use(rest: HTerm[], p: Of<"Var">): number {
+function rest_use(rest: HTerm[], p: Var): number {
   return rest.reduce((n, r) =>
     n + (Bend.pmap_get(term_uses(r), p.i) ?? 0), 0);
 }
 
-function fun_live(x: HTerm, ty: HTerm | null): boolean {
+function fun_live(x: HTerm, ty: MaybeTerm): boolean {
   return mat_head(x) || x.$ === "Lam" && ty_all(ty).q.$ !== "None";
 }
 
@@ -577,21 +583,21 @@ function tele_fill(T: HTerm, xs: HTerm[]): HTerm {
 // Ty
 // ==
 
-function ty_ann(t: HTerm): HTerm | null {
+function ty_ann(t: HTerm): MaybeTerm {
   const v = term_force(t);
   return v.$ === "Ann" ? v.T : null;
 }
 
-function ty_wnf(ty: HTerm | null): HTerm | null {
+function ty_wnf(ty: MaybeTerm): MaybeTerm {
   const t = ty && Bend.term_wnf(FL.book, ty);
   return t?.$ === "Rwt" ? ty_wnf(t.f) : t;
 }
 
-function ty_all(ty: HTerm | null): Of<"All"> {
+function ty_all(ty: MaybeTerm): Of<"All"> {
   return Bend.tele_open(FL.book, ty!)!;
 }
 
-function ty_peel(tm: HTerm, ty: HTerm | null): [HTerm, HTerm | null] {
+function ty_peel(tm: HTerm, ty: MaybeTerm): [HTerm, MaybeTerm] {
   let x = term_force(tm);
   while (x.$ === "Ann" || x.$ === "Rwt") {
     ty = x.$ === "Ann" ? x.T : ty;
@@ -600,12 +606,12 @@ function ty_peel(tm: HTerm, ty: HTerm | null): [HTerm, HTerm | null] {
   return [x, ty];
 }
 
-function ty_adt(A: HTerm | null): Of<"ADT"> | null {
+function ty_adt(A: MaybeTerm): Of<"ADT"> | null {
   const t = ty_wnf(A);
   return t?.$ === "ADT" ? t : null;
 }
 
-function adt_of(A: HTerm | null): Of<"ADT"> {
+function adt_of(A: MaybeTerm): Of<"ADT"> {
   const adt = ty_adt(A)!;
   if (adt.k === "Array") {
     lay_el(adt.x[0]);
@@ -619,7 +625,7 @@ function adt_of(A: HTerm | null): Of<"ADT"> {
 // field stuck on them holds). on keeps each family's shortest value keys on
 // the current path. An answer is cached per file when it holds or met only
 // instances opened under it, since a new walk would then agree.
-function ty_holds(A: HTerm | null, p: Name | { tags: string; not: boolean },
+function ty_holds(A: MaybeTerm, p: Name | { tags: string; not: boolean },
   w = { seen: new Map<string, number>(), on: new Map<Name, number[]>(),
     low: Infinity }): boolean {
   const t = ty_wnf(A);
@@ -672,11 +678,11 @@ function tld_of(k: Name): Bend.TLD {
   return FL.book.tlds[k];
 }
 
-function ty_tag(t: HTerm | null, tags: string): boolean {
+function ty_tag(t: MaybeTerm, tags: string): boolean {
   return tags.split(" ").includes(t?.$ ?? "");
 }
 
-function ty_value(K: HTerm | null): boolean {
+function ty_value(K: MaybeTerm): boolean {
   const k = ty_wnf(K);
   return k?.$ === "All" ? ty_value(k.B(DUMMY))
     : !ty_holds(k, { tags: "ADT Qnt Eql", not: true });
@@ -699,7 +705,7 @@ function ty_srcs(T: HTerm): void {
 // BOX. An Array cell takes its element type's open layout, so callers agree;
 // lay_el refuses an open one (a variable, hole, bodiless law or family).
 
-function lay_of(A: HTerm | null): Lay {
+function lay_of(A: MaybeTerm): Lay {
   const t = ty_adt(A);
   return t === null ? BOX : WORDS[t.k] ?? memo(FL.lays, ty_key(t), (key) => {
     const tld = tld_of(t.k);
@@ -713,7 +719,7 @@ function lay_of(A: HTerm | null): Lay {
   });
 }
 
-function lay_el(A: HTerm | null): Lay {
+function lay_el(A: MaybeTerm): Lay {
   const t = ty_wnf(A);
   if (t?.$ !== "ADT") {
     return ty_tag(t, "All Eql Typ Qnt") ? BOX
@@ -748,7 +754,7 @@ function lay_node(k: Name): Lay {
 }
 
 // An open type takes its value's layout.
-function lay_at(A: HTerm | null, v: Val): Lay {
+function lay_at(A: MaybeTerm, v: Val): Lay {
   return A && memo(FL.ty_opens, ty_key(A), () =>
     ty_holds(A, { tags: "Var App", not: false })) ? v.lay : lay_of(A);
 }
@@ -781,7 +787,7 @@ function lay_arr(lay: Lay) {
 // Ctr
 // ===
 
-function ctr_adt(x: Of<"Ctr">, ty: HTerm | null): [Of<"ADT">, number | null] {
+function ctr_adt(x: Of<"Ctr">, ty: MaybeTerm): [Of<"ADT">, number | null] {
   const f = FL.book.ctrs[x.k].f;
   if (!ty && tld_of(f).n) die("a constructor outside a datatype");
   const adt = adt_of(ty ?? Bend.ADT(f, []));
@@ -803,7 +809,7 @@ function ctr_doms(ctr: Bend.Ctr, xs?: HTerm[]): HTerm[] {
   return ctr_live(ctr, xs).map(([, , A]) => A);
 }
 
-function lay_holds(A: HTerm | null, lay: Lay, fam: Name): Lay {
+function lay_holds(A: MaybeTerm, lay: Lay, fam: Name): Lay {
   return lay.arms ? lay_pack(Object.entries(lay.arms).map(([k, lays]) =>
     [k, ctr_doms(FL.book.ctrs[k], ty_adt(A)!.x).map((F, i) =>
       memo(FL.holds, fam + " " + ty_key(F),
@@ -910,7 +916,7 @@ function mat_lits(x: HTerm, k: Name, self: HTerm): Row[] {
 
 function arm_self(arm: HTerm, n: number, self: HTerm,
   back: (ps: HTerm[]) => HTerm): [HTerm, number] {
-  const ps: Of<"Var">[] = [];
+  const ps: Var[] = [];
   const go = (t: HTerm, top: boolean): HTerm => {
     const s = Bend.term_force(t);
     const lam = s.$ === "Lam";
@@ -931,7 +937,7 @@ function arm_self(arm: HTerm, n: number, self: HTerm,
       }
       const l = (lam ? Bend.Lam(s.k, s.i, (y: HTerm) => go(s.f(y), false),
         s.s, s.q) : Bend.Let(s.k, s.i, vs, (ys: HTerm[]) => go(s.f(ys), false),
-        s.s, s.q)) as Of<"Lam"> | Of<"Let">;
+        s.s, s.q)) as Of<"Lam"> | Let;
       FL.opens.set(l, { ps: o.ps, b });
       return l;
     }
@@ -951,7 +957,7 @@ function arm_self(arm: HTerm, n: number, self: HTerm,
     ? [out, n] : [b, 0];
 }
 
-function mat_rows(sc: Scope, x: HTerm, ty: HTerm | null, self: HTerm) {
+function mat_rows(sc: Scope, x: HTerm, ty: MaybeTerm, self: HTerm) {
   const all = ty_all(ty);
   const adt = adt_of(all.A);
   const ret = all.B(DUMMY);
@@ -1106,7 +1112,7 @@ function flat_of(k: Name): boolean {
 // Io
 // ==
 
-function io_base(book: Bend.Book, t: HTerm, mod = false): HTerm | null {
+function io_base(book: Bend.Book, t: HTerm, mod = false): MaybeTerm {
   const io = book.tlds.IO;
   if (io?.$ !== "Def" || !io.b) {
     return null;
@@ -1118,7 +1124,7 @@ function io_base(book: Bend.Book, t: HTerm, mod = false): HTerm | null {
     && ret.f.$ === "Ref" && ret.f.k === "IO" ? ret.x : null;
 }
 
-export function io_type(book: Bend.Book): HTerm | null {
+export function io_type(book: Bend.Book): MaybeTerm {
   const main = book.tlds.main;
   const type = main?.$ === "Def" ? io_base(book, main.T) : null;
   if (type && def_foreign(main)) {
@@ -1127,10 +1133,10 @@ export function io_type(book: Bend.Book): HTerm | null {
   return type;
 }
 
-export function io_run(book: Bend.Book, args: string[]): number {
-  const src = `${js_lib(book)}\n${RUNTIME_MAIN}\ncli_args = ${
-    JSON.stringify(args)};\nreturn io_run(${name_id("$", "main")});`;
-  return new Function("require", src)(import.meta.require);
+export function io_run(book: Bend.Book, args: string[]): number | Promise<number> {
+  const src = `${js_lib(book)}\n${RUNTIME_MAIN}\ncli_args = args;
+return io_run(${name_id("$", "main")});`;
+  return new Function("require", "args", src)(import.meta.require, args);
 }
 
 // File
@@ -1170,9 +1176,9 @@ function file_new(book: Bend.Book, js: boolean) {
     img: [] as string[],
     tails: new Map<Name, Set<Name>>(),
     entries: new Set<Name>(),
-    opens: new Map<Of<"Lam"> | Of<"Let">, Open>(),
+    opens: new Map<Of<"Lam"> | Let, Open>(),
     uses: new Map<HTerm, Bend.PMap<number>>(),
-    folds: new Map<HTerm, HTerm | null>(),
+    folds: new Map<HTerm, MaybeTerm>(),
     spines: new Map<HTerm, Spine>(),
     ground: new Map<HTerm, boolean>(),
     steps: new Map<string, HTerm>(),
@@ -1409,7 +1415,7 @@ function seg_name(stem: string): string {
 }
 
 function seg_open(sc: Scope, name: string, ret: Lay, frame: Seg["frame"],
-  live: [Of<"Var">, Bind][], res: Val, rest: HTerm[]): Scope {
+  live: [Var, Bind][], res: Val, rest: HTerm[]): Scope {
   const vals = live.map(([, b]) => val_new(b.val.ws.map((w) =>
     name_local(sc, FL.locals.get(w)!)), b.val.lay, b.val.rs));
   const seg = seg_new(name, ret, [...vals, res], frame);
@@ -1652,14 +1658,14 @@ function bind_pop(sc: Scope, x: HTerm, at: Lay | null): Val {
   return b.val;
 }
 
-function bind_uses(sc: Scope, p: Of<"Var">, v: Val, rest: HTerm[],
+function bind_uses(sc: Scope, p: Var, v: Val, rest: HTerm[],
   A: HTerm): void {
   const n = rest_use(rest, p);
   facts_hot(sc.def, A, fact("open"));
   bind_set(sc, p, { val: v, n, A }, n);
 }
 
-function bind_set(sc: Scope, p: Of<"Var">, b: Bind, n: number): void {
+function bind_set(sc: Scope, p: Var, b: Bind, n: number): void {
   if (n > 0) {
     sc.uses.set(p, { ...b, n });
   } else {
@@ -1866,9 +1872,9 @@ function main_pure(book: Bend.Book, whole = false): Bend.Book {
 // A statement in normal form is a fork, a cut, a let of a value, or a tail.
 // A live over-application cuts its call prefix.
 
-function anf(t: HTerm, ty: HTerm | null = null): HTerm {
-  const binds: [Of<"Var">, HTerm][] = [];
-  const cut = (r: HTerm, T: HTerm | null) => {
+function anf(t: HTerm, ty: MaybeTerm = null): HTerm {
+  const binds: [Var, HTerm][] = [];
+  const cut = (r: HTerm, T: MaybeTerm) => {
     if (term_spine(r).k === null || flat_call(r)) {
       return r;
     }
@@ -1877,7 +1883,7 @@ function anf(t: HTerm, ty: HTerm | null = null): HTerm {
     return Bend.Ann(p, T!);
   };
   const ann = (a: Of<"Ann">, x: HTerm) => x === a.x ? a : Bend.Ann(x, a.T, a.s);
-  const go = (u: HTerm, top: boolean, T: HTerm | null): HTerm => {
+  const go = (u: HTerm, top: boolean, T: MaybeTerm): HTerm => {
     const s = term_force(u);
     if (term_const(s)) {
       return s;
@@ -2118,7 +2124,7 @@ function emit_native(sc: Scope, k: Name): string {
   return seg_ref(sc, name);
 }
 
-function emit_intr(sc: Scope, k: Name, m: Spine, ty: HTerm | null): Val {
+function emit_intr(sc: Scope, k: Name, m: Spine, ty: MaybeTerm): Val {
   const args = emit_each(sc, m.args);
   const C = intr_of(k)!.C!;
   if (/^Array\.(get|get_unchecked|new|clone)$/.test(k)
@@ -2138,7 +2144,7 @@ function emit_intr(sc: Scope, k: Name, m: Spine, ty: HTerm | null): Val {
     : val_new([tpl(C, as)], lay.ks.length === 1 ? lay : BOX);
 }
 
-function emit_clo(sc: Scope, x: HTerm, ty: HTerm | null): Val {
+function emit_clo(sc: Scope, x: HTerm, ty: MaybeTerm): Val {
   const live = [...sc.uses].filter(([p]) => rest_use([x], p) > 0);
   live.forEach(([p, b]) => {
     sc.uses.set(p, { ...b, n: b.n - rest_use([x], p) + 1 });
@@ -2152,7 +2158,7 @@ function emit_clo(sc: Scope, x: HTerm, ty: HTerm | null): Val {
   return val_new([clo], BOX);
 }
 
-function emit_ctr(sc: Scope, x: Of<"Ctr">, ty: HTerm | null,
+function emit_ctr(sc: Scope, x: Of<"Ctr">, ty: MaybeTerm,
   at: Lay | null): Val {
   const [adt, u] = ctr_adt(x, ty);
   if (u !== null) {
@@ -2203,7 +2209,7 @@ function emit_ctr(sc: Scope, x: Of<"Ctr">, ty: HTerm | null,
   return out;
 }
 
-function emit_fold(sc: Scope, t: HTerm): HTerm | null {
+function emit_fold(sc: Scope, t: HTerm): MaybeTerm {
   const s = term_strip(t);
   const r = memo(FL.folds, s, () => {
     if (term_const(s)) {
@@ -2248,7 +2254,7 @@ function emit_fold_args(sc: Scope, m: Spine): HTerm[] {
   return m.all.map((a, i) => m.live[i] ? emit_fold(sc, a) ?? a : a);
 }
 
-function emit_unfold(sc: Scope, m: Spine): HTerm | null {
+function emit_unfold(sc: Scope, m: Spine): MaybeTerm {
   if (m.t.$ !== "Ref") {
     return null;
   }
@@ -2289,7 +2295,7 @@ function emit_unfold(sc: Scope, m: Spine): HTerm | null {
     l ? let_open([l.p], [l.v], b2, [Bend.Many()]) : b2, b);
 }
 
-function emit_expr(sc: Scope, tm: HTerm, ty0: HTerm | null,
+function emit_expr(sc: Scope, tm: HTerm, ty0: MaybeTerm,
   at: Lay | null): Val {
   const [x, ty] = ty_peel(tm, ty0);
   switch (x.$) {
@@ -2348,18 +2354,18 @@ function emit_expr(sc: Scope, tm: HTerm, ty0: HTerm | null,
   }
 }
 
-function emit_zero(ty: HTerm | null): Val {
+function emit_zero(ty: MaybeTerm): Val {
   const lay = lay_of(ty);
   return val_new(lay.ks.map(() => "0ull"), lay);
 }
 
-function emit_let(sc: Scope, x: Of<"Let">): void {
+function emit_let(sc: Scope, x: Let): void {
   const o = term_open(x);
   bind_uses(sc, o.ps[0], val_hold(sc, emit_expr(sc, x.v[0], null, null),
     x.k[0]), [o.b], ty_ann(x.v[0])!);
 }
 
-function emit_body(sc: Scope, tm: HTerm, ty0: HTerm | null, args: Val[],
+function emit_body(sc: Scope, tm: HTerm, ty0: MaybeTerm, args: Val[],
   dst: Val | null): void {
   const [x, ty] = ty_peel(tm, ty0);
   if (args.length === 0 && fun_live(x, ty)) {
@@ -2427,12 +2433,12 @@ function emit_body(sc: Scope, tm: HTerm, ty0: HTerm | null, args: Val[],
   }
 }
 
-function emit_fork(sc: Scope, x: Of<"Let">): void {
+function emit_fork(sc: Scope, x: Let): void {
   const o = term_open(x);
   const calls = x.v.map(term_spine);
   const fork = calls.length > 1;
   const name = seg_name("j");
-  let hold = new Map<Of<"Var">, Bind>();
+  let hold = new Map<Var, Bind>();
   if (fork) {
     spare_flush(sc);
     sc.seg.fork = true;
@@ -2458,7 +2464,7 @@ function emit_fork(sc: Scope, x: Of<"Let">): void {
   }
   const chain = calls.map((_, i) =>
     let_open(o.ps.slice(i + 1), x.v.slice(i + 1), o.b));
-  const pos = new Map<Of<"Var">, number>();
+  const pos = new Map<Var, number>();
   let depth = 0;
   calls.forEach((c, i) => {
     const cargs = emit_args({ ...sc, rest: [chain[i]] }, c)
@@ -2488,7 +2494,7 @@ function emit_fork(sc: Scope, x: Of<"Let">): void {
     bind_uses(sc, o.ps[i], rs, rest, ty_ann(x.v[i])!);
   });
   if (fork) {
-    const live = [...hold.keys(), ...o.ps].map((p): [Of<"Var">, Bind] =>
+    const live = [...hold.keys(), ...o.ps].map((p): [Var, Bind] =>
       [p, sc.uses.get(p) ?? hold.get(p)!]);
     emit_jump(sc, live.flatMap(([p, b]) => b.val.ws.map((w) =>
       sc.uses.has(p) ? w : "0")), name);
@@ -2519,7 +2525,7 @@ function row_term(sc: Scope, t: HTerm): HTerm {
   return emit_fold(sc, s) ?? s;
 }
 
-function row_val(sc: Scope, s: HTerm, ty: HTerm | null): Cell | null {
+function row_val(sc: Scope, s: HTerm, ty: MaybeTerm): Cell | null {
   if (term_const(s)) {
     const c = term_strip(s) as Of<"Ctr">;
     const k = ty === null ? FL.book.ctrs[c.k].f : ty_adt(ty)?.k;
@@ -2551,7 +2557,7 @@ function emit_tab(sc: Scope, cells: HTerm[] | null, ty: HTerm,
 }
 
 function emit_match(sc: Scope, x: Of<"Mat"> | Of<"Efq">,
-  ty: HTerm | null, args: Val[], dst: Val | null): void {
+  ty: MaybeTerm, args: Val[], dst: Val | null): void {
   if (x.$ === "Efq") {
     spare_flush(sc);
     return file_push(sc, "err_post(e.mem, ERR_TAGS);", "return 0;");
@@ -2864,7 +2870,7 @@ function js_call(sc: Scope, k: Name, args: HTerm[], tail = false): string {
   return `${name_id("$$", k)}(${exprs.join(", ")})`;
 }
 
-function js_open(sc: Scope, x: Of<"Let">): HTerm {
+function js_open(sc: Scope, x: Let): HTerm {
   const o = term_open(x);
   let_live(x).forEach((on, j) => FL.names.set(o.ps[j].i, !on ? "null"
     : emit_hold(sc, [js_expr(sc, x.v[j])], x.k[j])[0]));
@@ -2890,12 +2896,12 @@ function js_word(k: Name, u: number): string {
   return Object.is(v, -0) ? "-0" : String(v);
 }
 
+// A computed key makes even __proto__ an own property.
 function js_key(n: Name): string {
-  const key = JSON.stringify(n);
-  return (n === "__proto__" ? `[${key}]` : key) + ": ";
+  return `[${JSON.stringify(n)}]: `;
 }
 
-function js_expr(sc: Scope, tm: HTerm, ty0: HTerm | null = null): string {
+function js_expr(sc: Scope, tm: HTerm, ty0: MaybeTerm = null): string {
   const [x, ty] = ty_peel(tm, ty0);
   switch (x.$) {
     case "Var": {
@@ -2963,7 +2969,7 @@ function js_expr(sc: Scope, tm: HTerm, ty0: HTerm | null = null): string {
   }
 }
 
-function js_func(sc: Scope, tm: HTerm, ty0: HTerm | null,
+function js_func(sc: Scope, tm: HTerm, ty0: MaybeTerm,
   args: string[]): void {
   const [x, ty] = ty_peel(tm, ty0);
   if (args.length === 0 && fun_live(x, ty)) {
@@ -2998,7 +3004,7 @@ function js_func(sc: Scope, tm: HTerm, ty0: HTerm | null,
     : js_call(sc, ck.k, ck.xs, true)};`);
 }
 
-function js_match(sc: Scope, x: HTerm, ty: HTerm | null, args: string[]): void {
+function js_match(sc: Scope, x: HTerm, ty: MaybeTerm, args: string[]): void {
   if (x.$ === "Efq") {
     return file_push(sc, `throw "bend: ${ERRS[2]}";`);
   }
@@ -3076,7 +3082,7 @@ function js_def(k: Name, def: Bend.Def): void {
 
 // Across a host edge nat_in checks a Nat, a U32 is masked; text gets U+FFFD
 // for non-scalars.
-function host(A: HTerm | null, x: string, out: boolean): string {
+function host(A: MaybeTerm, x: string, out: boolean): string {
   const k = ty_adt(A)?.k;
   return k === "Char" || k === "String" ? `str_${out ? "out" : "in"}(${x})`
     : out ? x : k === "Nat" ? `nat_in(${x})`
@@ -3098,12 +3104,12 @@ export function js_lib(book: Bend.Book, mod = false): string {
   const effs = [...FL.effs.values()]
     .map(([m, src]) => `(() => {\n${c_ids(src, m)}\n})();\n\n`).join("");
   const lib = outs === null ? "" : `export default {\n${outs.map((k) => {
-    const { live, lays } = fun_of(k);
+    const { live } = fun_of(k);
     const ps = live.map((_, i) => "a" + i);
     const xs = live.map(([, , A], i) => host(A, ps[i], false));
     return `  ${js_key(k)}run_lib((${ps}) => ${host(tele_unbind(
       tld_of(k).T).ret, `run_loop(${name_id("$", k)}(${xs}))`, true)
-    }, ${lays.length}),`;
+    }),`;
   }).join("\n")}\n};\n`;
   const jumps = graph_close(new Set([CLO_APPLY]), [...FL.tails]
     .flatMap(([k, ts]) => [...ts].map((t) => [t, k])));
@@ -3124,9 +3130,16 @@ export function js_lib(book: Bend.Book, mod = false): string {
   return js;
 }
 
-export function js_book(book: Bend.Book): string {
-  return `${js_lib(main_pure(book, true))}\n${RUNTIME_MAIN}\n`
-    + `cli(process.argv.slice(1));\nio_exit(${name_id("$", "main")});`;
+export function js_book(book: Bend.Book, web = false): string {
+  const lib = js_lib(main_pure(book, true));
+  const main = name_id("$", "main");
+  return web ? `export default async function (cli_args = []) {
+${lib}
+${RUNTIME_IO}
+const io_errs = console.error;
+const io_std = b => console.log(io_text(b, b.length).replace(/\\n$/, ""));
+return io_run(${main});
+}\n` : `${lib}\n${RUNTIME_MAIN}\ncli(process.argv.slice(1));\nio_exit(${main});`;
 }
 
 // RuntimeC
@@ -5986,16 +5999,12 @@ function nat_divmod(a, b) {
 }
 
 function nat_chk(n) {
-  if (n > 281474976710655) {
-    throw "bend: ${ERRS[5]}";
-  }
+  if (n >= 2 ** 48) throw "bend: ${ERRS[5]}";
   return n;
 }
 
 function nat_in(n) {
-  if (!Number.isInteger(n) || n < 0 || n > 2 ** 53) {
-    throw "bend: ${ERRS[10]}";
-  }
+  if (!Number.isInteger(n) || n < 0 || n > 2 ** 53) throw "bend: ${ERRS[10]}";
   return n;
 }
 
@@ -6038,9 +6047,7 @@ function char_code(s) {
 function string_contains(s, p) {
   // A match starts at a Char, not inside a packed U32 code.
   for (let at = 0; at <= s.length; at += char_len(s, at)) {
-    if (s.startsWith(p, at)) {
-      return true;
-    }
+    if (s.startsWith(p, at)) return true;
   }
   return false;
 }
@@ -6057,16 +6064,12 @@ function str_in(s) {
 // =====
 
 function array_new(d, v, lgs) {
-  if (d > 31 - lgs) {
-    throw "bend: ${ERRS[8]}";
-  }
+  if (d > 31 - lgs) throw "bend: ${ERRS[8]}";
   return Array(2 ** d).fill(v);
 }
 
 function array_node(a, b) {
-  if (a.length !== b.length) {
-    throw "bend: ${ERRS[2]}";
-  }
+  if (a.length !== b.length) throw "bend: ${ERRS[2]}";
   return a.concat(b);
 }
 
@@ -6091,15 +6094,14 @@ function run_clo(j) {
 }
 
 function run_loop(r) {
-  while (r !== null && typeof r === "object" && r.$ === "$JMP") {
+  while (r?.$ === "$JMP") {
     r = r.f(r.x);
   }
   return r;
 }
 
-function run_lib(f, n) {
-  return (...a) => a.length < n ? run_lib((...b) => f(...a, ...b), n - a.length)
-    : run_loop(f(...a));
+function run_lib(f) {
+  return (...a) => a.length < f.length ? run_lib(f.bind(null, ...a)) : f(...a);
 }
 
 // Effect
@@ -6112,14 +6114,12 @@ function io_eff(k, run) {
   if (arguments.length > 2) {
     throw new Error("bend: " + k + " takes no need: an effect that waits parks itself");
   }
-  if (k in $0eff) {
-    throw new Error("bend: two effects register " + k);
-  }
+  if (k in $0eff) throw new Error("bend: two effects register " + k);
   $0eff[k] = run;
 }
 `.slice(1);
 
-const RUNTIME_MAIN = String.raw`
+const RUNTIME_CLI = String.raw`
 // Cli
 // ===
 
@@ -6159,14 +6159,10 @@ function cli(argv) {
 // Io
 // ==
 
-// Apple arm64 passes variadic fcntl flags on the stack, so io_sys passes
-// them as the ninth argument. A parked effect waits for fd (a write when
-// out) and/or until at; once due, io_wait calls more and resumes k with its
-// value, or parks it again on undefined. Waits stay in deadline order.
-
-function io_exit(main) {
+async function io_exit(main) {
   try {
-    process.exit(io_run(main));
+    const code = io_run(main);
+    process.exit(code instanceof Promise ? await code : code);
   } catch (e) {
     io_errs(String(e));
     process.exit(1);
@@ -6178,14 +6174,10 @@ function io_out(fd, data) {
   for (let at = 0; at < data.length;) {
     try {
       const n = fs.writeSync(fd, data.subarray(at));
-      if (n === 0) {
-        throw "no progress";
-      }
+      if (!n) throw "no progress";
       at += n;
     } catch (e) {
-      if (e.code === "EAGAIN" || e.code === "EINTR") {
-        continue;
-      }
+      if (e.code === "EAGAIN" || e.code === "EINTR") continue;
       // Bun ignores SIGPIPE until a listener comes and goes.
       if (e.code === "EPIPE") {
         process.on("SIGPIPE", () => {}).removeAllListeners("SIGPIPE")
@@ -6193,8 +6185,7 @@ function io_out(fd, data) {
       }
       try {
         fs.writeSync(2, "bend: a short write on a standard stream\n");
-      } catch (o) {
-      }
+      } catch {}
       process.exit(1);
     }
   }
@@ -6205,32 +6196,28 @@ function io_out(fd, data) {
 let io_held = null;
 
 function io_std(data) {
-  if (data.length === 0) {
-    return;
-  }
+  if (!data.length) return;
   io_held ??= !require("tty").isatty(1) && [];
-  if (!io_held) {
-    return io_out(1, data);
-  }
+  if (!io_held) return io_out(1, data);
   io_held.push(data);
   io_held.n = (io_held.n ?? 0) + data.length;
-  if (io_held.n >= 65536) {
-    io_sync();
-  }
+  if (io_held.n >= 65536) io_sync();
 }
 
-function io_sync() {
-  if (io_held?.length > 0) {
-    io_held.n = 0;
-    io_out(1, Buffer.concat(io_held.splice(0)));
+io_sync = () => {
+  if (io_held?.length) {
+    io_out(1, Buffer.concat(io_held, io_held.n));
+    io_held.length = io_held.n = 0;
   }
-}
+};
 
 function io_errs(message) {
   io_sync();
   io_out(2, io_bytes(message + "\n"));
 }
 
+// Apple arm64 passes variadic fcntl flags on the stack, so io_sys passes
+// them as the ninth argument.
 function io_sys() {
   if (globalThis.BEND_SYS === undefined) {
     const ffi = require("bun:ffi");
@@ -6259,13 +6246,15 @@ function io_sys() {
   return globalThis.BEND_SYS;
 }
 
+`.slice(1);
+
+const RUNTIME_IO = String.raw`
 // Without bun:ffi, errors use bare errno.
 function io_fail(code, ...rest) {
   let text = "errno " + code;
   try {
     text = String(io_sys().strerror(code));
-  } catch (_) {
-  }
+  } catch {}
   return { $: "Fail", error: io_tup(io_tup(code >>> 0, text), ...rest) };
 }
 
@@ -6301,112 +6290,136 @@ function io_text(b, n) {
 
 function io_list(b, n) {
   let xs = { $: "Nil" };
-  while (n > 0) {
-    xs = { $: "Con", head: b[--n], tail: xs };
-  }
+  while (n > 0) xs = { $: "Con", head: b[--n], tail: xs };
   return xs;
 }
 
 function io_unlist(xs) {
   const b = [];
   for (; xs.$ === "Con"; xs = xs.tail) {
+    if (xs.head > 255) return null;
     b.push(xs.head);
   }
-  return b.some((x) => x > 255) ? null : Uint8Array.from(b);
+  return Uint8Array.from(b);
 }
 
 function io_addr(host, port) {
   const part = host.split(".");
   const deci = (p) => /^(0|[1-9]\d{0,2})$/.test(p) && Number(p) < 256;
-  if (port > 65535 || part.length !== 4 || !part.every(deci)) {
-    return null;
-  }
+  if (port > 65535 || part.length !== 4 || !part.every(deci)) return null;
   const b = new Uint8Array(16);
   b.set([...io_sys().mac ? [16, 2] : [2, 0], port >> 8, port & 255,
     ...part.map(Number)]);
   return b;
 }
 
-let io_active;
+let io_active, io_sync;
 
 function io_push(fun, arg, fresh, io = io_active) {
   io.runs.push({ fun, arg });
   io.live += fresh ? 1 : 0;
+  io.wake?.();
 }
 
-function io_wait(io, block) {
-  const soon = io.waits[0]?.at ?? Infinity;
-  const ms = !block ? 0 : soon === Infinity ? -1
-    : Math.max(0, Math.ceil(soon - performance.now()));
-  const fds = io.waits.filter((w) => w.fd !== undefined);
+// Queue on the originating run, never the one active when p settles.
+function io_park_promise(p, k, yes, no) {
+  const io = io_active;
+  io.pending++;
+  const wake = (f, x) => {
+    if (!io.done) {
+      io.pending--;
+      io_push(f, x, false, io);
+    }
+  };
+  Promise.resolve(p).then(x => wake(yes ? () => k(yes(x)) : k, x),
+    e => wake(() => { if (no) return k(no(e)); throw e; }));
+}
+
+// Inline a ready continuation while its slice lasts; otherwise queue it.
+function io_next(k, x, left = 1) {
+  if (x === undefined) return;
+  if (x instanceof Promise) return io_park_promise(x, k);
+  if (left > 1) return k(x);
+  io_push(k, x);
+}
+
+// A zero timeout leaves the host free to run callbacks between probes.
+function io_poll(fds) {
+  const sys = io_sys();
   const top = fds.reduce((m, w) => Math.max(m, w.fd), 0);
   const len = (top >> 6 << 3) + 8;
   const set = new Uint8Array(2 * len);
   const at = (w) => (w.out ? len : 0) + (w.fd >> 3);
-  for (const w of fds) {
-    set[at(w)] |= 1 << (w.fd & 7);
-  }
-  const tv = new BigInt64Array([BigInt(ms / 1000 | 0),
-    BigInt(ms % 1000 * 1000)]);
-  io_sync();
-  const sys = fds.length > 0 ? io_sys() : null;
-  // Timers need no FFI.
-  if (!sys && ms !== 0) {
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0,
-      ms < 0 ? Infinity : ms);
-  }
-  if (sys?.select(top + 1, sys.ptr(set), sys.ptr(set, len), null,
-    ms < 0 ? null : sys.ptr(tv)) < 0) {
-    if (sys.errno() !== 4) {
-      throw "bend: the poller failed";
-    }
+  for (const w of fds) set[at(w)] |= 1 << (w.fd & 7);
+  if (sys.select(top + 1, sys.ptr(set), sys.ptr(set, len), null,
+    sys.ptr(new BigInt64Array(2))) < 0) {
+    if (sys.errno() !== 4) throw "bend: the poller failed";
     set.fill(0);
   }
-  const now = performance.now();
-  const due = (w) => w.at <= now || w.fd !== undefined
-    && set[at(w)] & 1 << (w.fd & 7);
+  return w => w.fd !== undefined && set[at(w)] & 1 << (w.fd & 7);
+}
+
+// Detach the ready batch before more() can park again or wake a channel.
+function io_wait(io) {
   const todo = io.waits;
-  io.waits = todo.filter((w) => !due(w));
-  for (const w of todo.filter(due)) {
-    const x = w.more();
-    if (x !== undefined) {
-      io_push(w.k, x, false, io);
+  io_sync?.();
+  const ready = io.fds && io_poll(todo.filter(w => w.fd !== undefined));
+  const now = performance.now();
+  const due = w => w.at <= now || ready && ready(w);
+  io.waits = todo.filter(w => !due(w));
+  for (const w of todo) {
+    if (due(w)) {
+      if (w.fd !== undefined) io.fds--;
+      io_next(w.k, w.more());
     }
   }
 }
 
 function io_park_on(fd, out, k, more, at = Infinity) {
+  if (fd !== undefined) io_active.fds++;
   const ws = io_active.waits;
   const t = { fd, out, k, more, at };
   ws.splice(ws.findLastIndex((w) => w.at <= at) + 1, 0, t);
   return t;
 }
 
+// A run stays synchronous until it has to give the host a turn.
 function io_run(m) {
-  const io = { runs: [], live: 0, waits: [] };
+  const io = { runs: [], live: 0, waits: [], pending: 0, fds: 0 };
+  io_push(k => run_loop(m())(k), x => ({ $: "Emit", value: x }), true, io);
+  const result = io_turn(io);
+  return io.done ? result : io_resume(io, result);
+}
+
+async function io_resume(io, wait) {
+  do {
+    await wait;
+    clearTimeout(io.timer);
+    io.wake = null;
+    wait = io_turn(io);
+  } while (!io.done);
+  return wait;
+}
+
+function io_turn(io) {
   const parent = io_active;
   io_active = io;
   try {
-    io_push(run_loop(m()), (x) => ({ $: "Emit", value: x }), true);
-    let look = 0;
-    for (let n = 0;; n += 1) {
-      if (io.runs.length === 0) {
-        if (io.live === 0) {
-          return 0;
-        }
-        if (io.waits.length === 0) {
+    for (let n = 0; io.live; n++) {
+      if ((!io.runs.length || !(n & 63)) && (io.fds || io_late(io.waits[0]?.at))) {
+        io_wait(io);
+      }
+      if (!io.runs.length || io.pending && n >= 64) {
+        if (!io.waits.length && !io.pending) {
           io_errs("bend: deadlock: every computation waits on a channel");
           return 1;
         }
-        io_wait(io, true);
-        continue;
-      }
-      if ((n & 63) === 0 && io.waits.length > 0) {
-        const now = performance.now();
-        if (now >= look || io.waits[0].at <= now) {
-          look = now + 10;
-          io_wait(io, false);
-        }
+        const ms = (io.waits[0]?.at ?? Infinity) - performance.now();
+        const cap = io.runs.length ? 0 : io.fds ? 1 : 2147483647;
+        return new Promise(resolve => {
+          io.wake = resolve;
+          io.timer = setTimeout(resolve, Math.min(cap, Math.ceil(ms)));
+        });
       }
       const s = io.runs.shift();
       let op = s.fun(s.arg);
@@ -6424,28 +6437,21 @@ function io_run(m) {
           return op.code;
         }
         const run = $0eff[op.$];
-        if (run === undefined) {
-          throw "bend: no effect registers " + op.$;
-        }
-        const x = run(...op.args, op.kont);
-        if (x === undefined) {
-          break;
-        }
-        if (left === 1) {
-          io_push(op.kont, x, false, io);
-          break;
-        }
-        op = op.kont(x);
+        if (!run) throw "bend: no effect registers " + op.$;
+        op = io_next(op.kont, run(...op.args, op.kont), left);
       }
     }
+    return 0;
   } catch (e) {
     throw e instanceof RangeError
       && e.message.startsWith("Maximum call stack size exceeded")
       ? "bend: ${ERRS[7]}" : e;
   } finally {
-    io_sync();
-    io.done = true;
     io_active = parent;
+    io.done = !io.wake;
+    io_sync?.();
   }
 }
 `.slice(1);
+
+const RUNTIME_MAIN = RUNTIME_IO + RUNTIME_CLI;

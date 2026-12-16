@@ -1,5 +1,4 @@
-// The effects of lint.bend. bend-lint puts its channel on
-// globalThis.BEND_LINT before it runs a rule, and removes it after. Bool,
+// The effects of lint.bend. bend-lint passes BEND_LINT to each run. Bool,
 // String and U32 are native JS values here; other data is {$: CID(Name), ...}.
 
 const LINT_SEVERITY = {
@@ -16,13 +15,12 @@ const LINT_APPLICABILITY = {
 };
 
 function lint_host() {
-  const host = globalThis.BEND_LINT;
-  if (host === undefined) {
+  if (typeof BEND_LINT === "undefined") {
     throw new Error(
       "this program is a rule; run it with bun tools/bend-lint/src/lint.ts <file.bend> --rules <rule.bend>",
     );
   }
-  return host;
+  return BEND_LINT;
 }
 
 function lint_list(xs) {
