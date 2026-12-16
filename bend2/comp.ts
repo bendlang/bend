@@ -1982,10 +1982,8 @@ function emit_alias(sc: Scope, e: string, k: string, kd?: Kind): string {
   return FL.locals.has(e) ? e : emit_hold(sc, [e], k, kd && [kd])[0];
 }
 
-function emit_task(sc: Scope, fid: string, rem: number, words: string[],
-  cont = "WL_CONT", idx: string | number = "WL_IDX"): string {
-  return node_fill(sc, "t",
-    `task_node(e, ${seg_ref(sc, fid)}, ${cont}, ${idx}, ${rem})`, words);
+function emit_task(sc: Scope, fid: string, rem: number, words: string[]): string {
+  return node_fill(sc, "t", `task_send(e, ${seg_ref(sc, fid)}, sp, ${rem})`, words);
 }
 
 function emit_jump(sc: Scope, args: string[], k: Name, bang = false): void {
@@ -2448,9 +2446,10 @@ function emit_fork(sc: Scope, x: Of<"Let">): void {
       const jt = `term_tsk(${seg_fid(name)}, ${jn})`;
       let idx = caps.length;
       calls.forEach((c, j) => {
-        const fj = seg_fid(c.k!);
-        file_push(pl, `e.mem[${jn} + ${idx}] = term_tsk(${fj}, ${
-          emit_task(pl, fj, 0, margs[j], jt, idx)});`);
+        const fj = seg_ref(pl, seg_fid(c.k!));
+        const a = node_fill(pl, "t",
+          `task_node(e, ${fj}, ${jt}, ${idx}, 0)`, margs[j]);
+        file_push(pl, `e.mem[${jn} + ${idx}] = term_tsk(${fj}, ${a});`);
         idx += fun_of(c.k!).ret.ks.length;
       });
       file_push(pl, `return ${jt};`);
@@ -2468,14 +2467,17 @@ function emit_fork(sc: Scope, x: Of<"Let">): void {
     const ws = [...sc.uses].filter(([p]) => !i || p === o.ps[i - 1])
       .flatMap(([p, b]) => (pos.set(p, depth), depth += b.val.ws.length,
         b.val.ws));
-    const kf = seg_fid(kn);
-    emit_chain(sc, [["seq", () => {
-      const fr = [...ws, seg_ref(sc, kf)];
-      file_push(sc, `WL_ROOM(${fr.length});`,
-        ...fr.map((w, j) => `STK(${j}) = ${w};`), `WL_PUSHN(${fr.length});`);
-    }], ...fork ? [] : [["", () => file_push(sc, `WL_CONT = term_tsk(${kf}, ${
-      emit_task(sc, kf, 1, ws)});`,
-      `WL_IDX = ${ws.length};`)] as [string, () => void]]]);
+    const kf = seg_ref(sc, seg_fid(kn));
+    const fr = [...ws, kf];
+    const push = () => file_push(sc, `WL_ROOM(${fr.length});`,
+      ...fr.map((w, j) => `STK(${j}) = ${w};`), `WL_PUSHN(${fr.length});`);
+    if (fork) {
+      push();
+    } else {
+      emit_chain(sc, [["!DEVICE || seq", push], ["", () => file_push(sc,
+        `STK(-3) = term_tsk(${kf}, ${emit_task(sc, kf, 1, ws)});`,
+        `STK(-2) = ${ws.length};`)]]);
+    }
     emit_jump(sc, cargs, c.k!, !fork && c.b);
     const top = i < calls.length - 1 ? depth : 0;
     const held = [...sc.uses].filter(([p]) => pos.has(p));
@@ -2775,8 +2777,8 @@ function c_header(segs: Seg[], clos: string[]): string {
   "#define WL_LOAD(A, N) do { "
     + reg("if ((N) <= #) break; r# = e.mem[(A) + #];") + " } while (0);",
   `#define WL_LAST(X) switch (war) { ${reg("case #: r# = (X); break;")} }`,
-  `#define WL_SAVE(V) ${reg("(V)[#] = r#;", resw)}`,
-  `#define WL_TAKE(V) ${reg("r# = (V)[#];", resw)}`,
+  `#define WL_SAVE { ${reg("r#,", resw)} }`,
+  `#define WL_TAKE ${reg("r# = rv[#];", resw)}`,
   `#define WL_SIG Env e, DEV Term* sp, u32 seq, u32 rn, Term ${ws.join(
     ", Term ")}`, `#define WL_ALL e, sp, seq, rn, ${ws.join(", ")}`,
   `#define WL_TABLE ${entries.map((s) => `WL_X(${s.fid})`).join(" ")
@@ -3273,21 +3275,22 @@ using namespace metal;
 #define STK(I)    sp[(long)(I) * LANE_STEP]
 
 #define WL_RETN(N)  { rn = (N); sp -= LANE_STEP; WL_DYN((u32)STK(0)); }
-#define WL_CONT     STK(-3)
-#define WL_IDX      STK(-2)
 #define WL_POPN(N)  sp -= (N) * LANE_STEP
 #define WL_PUSHN(N) sp += (N) * LANE_STEP
-#define WL_FRAME(T) \
-  u64 wtl = task_tail(T); \
-  STK(0) = e.mem[wtl]; \
-  STK(1) = (e.mem[wtl + 1] >> 32) & 0xFFFF; \
+#define WL_RUN(T, LOAD) \
+  u32 f = term_aux(T), n = fid_arity(f), r = fid_resw(f); \
+  u32 k = r ? n - r : 0; \
+  u64 a = term_loc(T); \
+  STK(0) = e.mem[a + n]; \
+  STK(1) = e.mem[a + n + 1] >> 32; \
   STK(2) = FID_EXIT; \
-  WL_PUSHN(3);
-#define WL_ARGS(A, N) \
-  for (u32 wi = 0; wi < (N); wi += 1) { \
-    STK(wi) = e.mem[(A) + wi]; \
-  } \
-  WL_PUSHN(N);
+  WL_OPEN \
+  LOAD \
+  for (u32 i = 0; i < k; i += 1) STK(i + 3) = e.mem[a + i]; \
+  WL_PUSHN(k + 3); \
+  heap_free(e, cls_fit(n + 2), a); \
+  seq = (seq & 1) | fid_nofk(f) << 1; \
+  WL_DYN(f); }
 #define WL_ROOM(N) \
   if (DEVICE && sp + (N) * CUBE >= e.mem + STAT_OFF + CUBE) { \
     err_post(e.mem, ERR_DEEP); \
@@ -3407,6 +3410,7 @@ static u32    CUBE_LOG = 7;
 static u32    bank_lock;
 
 static u32             pool_size;
+static u32             pool_width;
 static u32             pool_row;
 static u32             pool_done;
 static pthread_mutex_t pool_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -4251,17 +4255,32 @@ INLINE u64 task_node(Env e, u32 fid, Term cont, u32 idx, u32 rem) {
   return loc;
 }
 
+// At handoff, link the host's stacked cuts inside out. Device cuts
+// already live on the heap.
+INLINE u64 task_send(Env e, u32 fid, DEV Term* sp, u32 rem) {
+  u64 loc = task_node(e, fid, 0, 0, rem);
+  u64 end = loc + fid_arity(fid);
+  while (!DEVICE && STK(-1) != FID_EXIT) {
+    u32 f = STK(-1), n = fid_arity(f) - fid_resw(f);
+    WL_POPN(n + 1);
+    u64 a = task_node(e, f, 0, 0, 1);
+    COPY(e.mem + a, sp, n);
+    e.mem[end] = term_tsk(f, a);
+    e.mem[end + 1] |= (u64)n << 32;
+    end = a + fid_arity(f);
+  }
+  e.mem[end] = STK(-3);
+  e.mem[end + 1] |= STK(-2) << 32;
+  return loc;
+}
+
 INLINE u64 task_tail(Term t) {
   return term_loc(t) + fid_arity(term_aux(t));
 }
 
 INLINE Term task_deliver(DEV u64* H, Term cont, u32 idx, THR Term* v, u32 n) {
   u64 at = cont == TERM_HOLE ? H_ROOT_WORD : term_loc(cont) + idx;
-  for (u32 j = 0; j < WL_RESW; j += 1) {
-    if (j < n) {
-      H[at + j] = v[j];
-    }
-  }
+  COPY(H + at, v, n);
   if (cont == TERM_HOLE) {
     a32_store_rel(a32_at(H, H_ROOT_DONE), n + 1);
     return 0;
@@ -4355,23 +4374,8 @@ static Term work_loop(Env e, DEV Term* sp, Term t, u32 seq) {
 ${segs}
 
   WL_CASE(FID_ENTER)
-    Term t = r0;
-    WL_OPEN
-    u32 f   = term_aux(t);
-    u64 a   = term_loc(t);
-    u32 war = fid_arity(f);
-    WL_FRAME(t)
-    seq |= fid_nofk(f) << 1;
-    u32 rw = fid_resw(f);
-    if (rw) {
-      WL_LOAD(a + war - rw, rw)
-      WL_ARGS(a, war - rw)
-    } else {
-      WL_LOAD(a, war)
-    }
-    heap_free(e, cls_fit(war + 2), a);
-    WL_DYN(f);
-  }}
+    WL_RUN(r0, WL_LOAD(a + k, n - k))
+  }
 
   WL_CASE(FID(IO~emit))
     Term x = r0;
@@ -4396,29 +4400,17 @@ ${segs}
   }}
 
   WL_CASE(FID_EXIT)
-    u32  n = rn;
-    Term rv[WL_RESW];
-    WL_SAVE(rv)
-    WL_OPEN
     if (err_seen(e.mem)) {
       return 0;
     }
     WL_POPN(2);
     Term cont = STK(0);
-    u32  idx  = (u32)STK(1);
-    u32  wf   = term_aux(cont);
-    if (cont != TERM_HOLE && fid_resw(wf)) {
-      u64 wa = term_loc(cont);
-      u32 wn = fid_arity(wf);
-      WL_FRAME(cont)
-      seq = (seq & 1) | fid_nofk(wf) << 1;
-      WL_ARGS(wa, wn - n)
-      heap_free(e, cls_fit(wn + 2), wa);
-      WL_TAKE(rv)
-      WL_DYN(wf);
+    Term rv[] = WL_SAVE;
+    if (cont != TERM_HOLE && fid_resw(term_aux(cont))) {
+      WL_RUN(cont, WL_TAKE)
     }
-    return task_deliver(e.mem, cont, idx, rv, n);
-  }}
+    return task_deliver(e.mem, cont, (u32)STK(1), rv, rn);
+  }
 
 #if DEVICE
   default: {
@@ -4455,9 +4447,10 @@ INLINE u32 monk_step(Env e, DEV Term* stk, u32 rg, u32 put0, u32 base, u32 strid
     if (r == 0 || err_seen(H)) {
       return 2;
     }
-    if ((u32)H[task_tail(r) + 1] == 0) {
+    u64 tl = task_tail(r);
+    if ((u32)H[tl + 1] == 0) {
       bool nofk = fid_nofk(term_aux(r));
-      Term k    = H[task_tail(r)];
+      Term k    = H[tl];
       if (stride != 0 && nofk && (DEVICE || k == TERM_HOLE
         || !fid_resw(term_aux(k)) || fid_nofk(term_aux(k)))) {
         ring_push(H, ring_pick(base, stride, cur), r);
@@ -4640,39 +4633,36 @@ extern "C" __global__ void window_dev(DEV u64* H, Term root, u32 w, u32 h,
 // Row
 // ===
 
-static u64 io_tick(void) {
-  struct timespec ts;
-  clock_gettime(CLOCK_MONOTONIC, &ts);
-  return ts.tv_sec * 1000000000ull + ts.tv_nsec;
-}
-
-// A row runs what precedes its forks on one thread; with fewer rows than
-// threads, a grow past 1 ms deals its forks over the rows for idle threads.
-static u32 row_grow(Env e, DEV Term* stk, u32 base, u32 stride, u32 want,
-  u32 rows) {
+// With fewer rows than workers, run one head per row and deal down the
+// first column. Even a cheap fork can lead straight to an expensive leaf.
+static void row_grow(Env e, DEV Term* stk, u32 row) {
   u64* H = e.mem;
-  u32 cur = 0;
-  u64 end = rows < pool_size ? io_tick() + 1000000 : ~0ull;
+  if (pool_width == 0) {
+    u32 r = row * CUBE_G;
+    monk_step(e, stk, r, a32_load(ring_put(H, r)), 0, CUBE_G,
+      a32_at(H, H_CURSOR));
+    return;
+  }
+  u32 base = row * CUBE_T;
+  u32 cur  = 0;
   for (;;) {
     u32 put0[CUBE_T];
     u32 has = 0;
     for (u32 i = 0; i < CUBE_T; i += 1) {
-      put0[i] = *ring_put(H, base + i * stride);
-      has += put0[i] != *ring_get(H, base + i * stride);
+      put0[i] = a32_load(ring_put(H, base + i));
+      has += put0[i] != a32_load(ring_get(H, base + i));
     }
-    if (root_done(H) || has >= want) {
-      return cur;
+    if (root_done(H) || has >= pool_width) {
+      return;
     }
-    bool slow = io_tick() > end;
     u32 grew = 0;
     u32 ran  = 0;
     for (u32 i = 0; i < CUBE_T && ran != 2; i += 1) {
-      ran   = monk_step(e, stk, base + i * stride, put0[i], slow ? 0 : base,
-        slow ? CUBE_G : stride, slow ? a32_at(H, H_CURSOR) : &cur);
+      ran = monk_step(e, stk, base + i, put0[i], base, 1, &cur);
       grew += ran == 1;
     }
-    if (grew == 0 || slow) {
-      return cur;
+    if (grew == 0) {
+      return;
     }
   }
 }
@@ -4743,7 +4733,7 @@ static u32 pool_rows(Env e, DEV Term* stk) {
     }
     a32_acq(&pool_row);
     if (c >> 23 & 1) {
-      row_grow(e, stk, r * CUBE_T, 1, CUBE_T, rows);
+      row_grow(e, stk, r);
     } else {
       u32 row = r / step * CUBE_T;
       for (u32 rg = row + r % step; rg < row + CUBE_T; rg += step) {
@@ -5162,11 +5152,10 @@ static void gpu_pass(u64* H) {
 // Cube
 // ====
 
-// The host's column grows only to a LINE of tasks a thread, as every task a
-// grow starts is live at once; pool_step splits the few rows instead. A turn
-// visits only the rows below its bound, which hold every task: a drain deals
-// task g to ring_flip(g), at row g at most, and a grow's cur tasks land in
-// rows 0 to cur - 1. A slow grow deals task g to row g % CUBE_T.
+// A drain deals task g to ring_flip(g), at row g at most. A column grow
+// starts its cursor beyond that bound to leave waiting heads in place.
+// Once rows suffice, split the original growth budget among them, with
+// at least a LINE per row: all tasks a grow starts are live at once.
 
 static void ring_rewind(u64* H, u32 rows) {
   Term keep[RING_LEN];
@@ -5203,17 +5192,21 @@ static void cube_run(u64* H, bool gpu) {
       f = (u32)H[H_FRONT];
     } else {
       u32 rows = f;
-      u32 want = (pool_size - 1) / (CUBE_T / LINE) + 1;
-      if (f < want) {
-        u32 cur = row_grow((Env){ H, ALC[0] }, io_stk, 0, CUBE_G, want, f);
-        rows = cur > f ? cur : f;
-      }
-      for (u32 g = f; g != 0 && f < CUBE;
-        g = turn_take(H)) {
-        rows = g > rows ? g : rows;
+      while (f < CUBE) {
+        u32 seed = rows < pool_size && rows < CUBE_G ? rows : 0;
+        u32 want = f * CUBE_T / rows;
+        pool_width = seed ? 0 : want < LINE ? LINE : want;
+        a32_store(a32_at(H, H_CURSOR), seed);
         pool_turn(true, rows);
+        u32 g = turn_take(H);
+        if (g == seed) {
+          break;
+        }
+        rows = g > rows ? g : rows;
       }
-      pool_turn(false, rows);
+      if (!root_done(H)) {
+        pool_turn(false, rows);
+      }
       f = turn_take(H);
       ring_rewind(H, f > rows ? f : rows);
     }
@@ -5312,7 +5305,7 @@ OUTLINE Term corpus_eval(u64* H, Term t) {
     }
     if (io_gpu && FID_T[term_aux(t)].bangs) {
       Term cont = H[tl];
-      u32  idx  = (u32)(H[tl + 1] >> 32) & 0xFFFF;
+      u32  idx  = H[tl + 1] >> 32;
       H[tl]     = TERM_HOLE;
       a32_store(a32_at(H, H_CURSOR), 1);
       ring_push(H, 0, t);
@@ -5613,6 +5606,13 @@ static Term io_list(Env e, const char* p, u64 n) {
 #define io_done(e, v)   io_box(e, CID(Done), v)
 #define io_res(e, w, v) ((w)->code ? io_fail(e, (w)->code, NULL) \
   : io_done(e, v))
+
+static u64 io_tick(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return ts.tv_sec * 1000000000ull + ts.tv_nsec;
+}
+
 #define io_until(ms)    (io_tick() + (u64)(ms) * 1000000ull)
 #define io_again(w) ((w)->code == EAGAIN \
   && ((w)->time == 0 || io_tick() < (w)->time))

@@ -44,10 +44,18 @@ def chain(+d: Nat, +i: U32) -> U32:
       x y = chain(e, U32.mul(t, 2)) chain(e, U32.add(U32.mul(t, 2), 1))
       U32.add(x, y)
 
+# The first child waits for the drain while the others fork, one ending
+# in inline leaves and the other handing calls back to the pool (#2376).
+def mixed(+i: U32) -> U32:
+  a b c = spin(4n, i) leaf(1n, i) spread(2n, i)
+  U32.add(a, U32.sub(b, c))
+
 def main() -> IO(Unit):
   do IO<Unit>:
     Unit <- IO.print(U32.show(spread(8n, 1)))
-    IO.print(U32.show(chain(6n, 1)))
+    Unit <- IO.print(U32.show(chain(6n, 1)))
+    IO.print(U32.show(mixed(1)))
 
 #|417464320
 #|2860191008
+#|1922892058
