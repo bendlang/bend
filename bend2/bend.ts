@@ -907,8 +907,9 @@ export function book_adt(book: Book, tm: Extract<HTerm, { $: "ADT" }>, ctx: Ctx,
   return { $: "ADT", n: tld.n, g: tld.g, T: tld.T, c: tld.c.filter((c) => !r.has(c.k)) };
 }
 
-export const BEND_DIR = import.meta.url.startsWith("file:///$bunfs/")
-  ? path.join(path.dirname(fs.realpathSync(process.execPath)), "..", "bend2")
+const _isBunVfs = import.meta.url.includes("$bunfs") || import.meta.url.includes("~BUN") || Boolean(process.env.BEND_DIR);
+export const BEND_DIR = _isBunVfs
+  ? (process.env.BEND_DIR ?? path.join(path.dirname(fs.realpathSync(process.execPath)), "..", "bend2"))
   : url.fileURLToPath(new URL(".", import.meta.url));
 export const BASE_BEND = fs.realpathSync(path.join(BEND_DIR, "base.bend"));
 const BEND_LIB = path.resolve(process.env.BEND_LIB ?? path.join(os.homedir(), ".bend", "lib"));
