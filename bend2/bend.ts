@@ -2282,6 +2282,10 @@ export function parse_term_num(p: Parse): LTerm {
   const n = Number(m[1]);
   p.pos += m[0].length;
   if (m[2] !== undefined && m[2] !== "n") {
+    // 1x and 1.x refuse a glued name; 1.5x is the same literal, not a parallel let
+    if (char_is_name(parse_peek(p))) {
+      parse_fail(p, "a numeric literal (NUMBER is U32, NUMBER n is Nat)");
+    }
     const v = f32_round(m[0]);
     if (!isFinite(v)) {
       parse_fail(p, "a float literal with a finite f32 value (got " + m[0] + ")", beg);
