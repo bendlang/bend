@@ -395,6 +395,15 @@ try {
   const unsafe_file = path.join(TMP, "unsafe.bend");
   const checkup = path.join(TMP, "checkup.bend");
   const good_checkup = path.join(TMP, "good_checkup.bend");
+  const template = path.join(TMP, "template.bend");
+  const tt1 = path.join(TMP, "first.bendtt");
+  const tt2 = path.join(TMP, "second.bendtt");
+  fs.writeFileSync(template,
+    "import Base\ndef apply(~f: Nat -> Nat, x: Nat) -> Nat:\n  f(x)\n");
+  const emitted = await bend([template, "-o", tt1, "-o", tt2]);
+  const first = emitted.code === 0 && fs.readFileSync(tt1);
+  check("two BendTT outputs of a template are identical: " + emitted.err,
+    first && first.includes("opaque ") && first.equals(fs.readFileSync(tt2)));
   const verdict_tmp = path.join(TMP, "verdict-tmp");
   fs.mkdirSync(verdict_tmp);
   const no_lean = await bend([sum_file, "--verdict"],
