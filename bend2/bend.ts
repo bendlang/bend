@@ -965,6 +965,36 @@ async function book_file(book: Book, file: string, spn?: Span): Promise<string> 
   return fs.realpathSync(file);
 }
 
+// import_file resolves the import path at of a file in dir (its namespace ns,
+// its root top) to the real file and its namespace, or refuses it.
+export async function import_file(book: Book, dir: string, top: string, ns: string, at: string, sp?: Span): Promise<[string, string]> {
+  const hub   = (s: string): boolean => /^0x[0-9a-f]+\//.test(s);
+  const ok    = (s: string, lib: boolean): boolean => hub(s) === lib
+    && /^(\/|(\.\.\/)*)([A-Za-z_][\w-]*\/)*[A-Za-z_][\w-]*$/.test(s.replace(/^0x[0-9a-f]+\//, ""));
+  if (!at.endsWith(".bend")) {
+    throw Err(book, ctx_nil(), "an import of a .bend file", "'" + at + "'", sp);
+  }
+  const bad = (to = "") => Err(book, ctx_nil(), "an import path of plain names (each starts with a letter or _, then letters, digits, _ and -)", "'" + at + "'" + to, sp);
+  const nv  = /^([^/]*@[^/]*)\//.exec(at);
+  const as  = nv === null ? at : await name_hash(book, nv[1], sp) + at.slice(nv[1].length);
+  const rel = path.posix.normalize(as);
+  if (!ok(as.replace(/^\.\//, "").slice(0, -5), hub(as))) {
+    throw bad();
+  }
+  const got = await book_file(book, hub(as) ? BEND_LIB + "/" + rel : path.posix.resolve(dir, rel), sp);
+  const lib = fs.existsSync(BEND_LIB) ? fs.realpathSync(BEND_LIB) + "/" : "\0";
+  const in_lib = got.startsWith(lib);
+  const sub = (in_lib ? got.slice(lib.length)
+    : path.posix.relative(top, got)).replace(/\.bend$/, "");
+  if ((in_lib && !hub(sub)) || (hub(ns) && !in_lib)) {
+    throw Err(book, ctx_nil(), "an import on its side of the hub (a hub file imports only hub files, and a local path stays out of the hub's store)", "'" + at + "'", sp);
+  }
+  if (!ok(sub, in_lib)) {
+    throw bad(" (resolves to '" + (in_lib ? got.slice(lib.length) : path.posix.relative(dir, got)) + "')");
+  }
+  return [got, sub];
+}
+
 export async function book_load(book: Book, file: string, ns: string, seen: Map<string, string | null>, spn?: Span, root?: string): Promise<number> {
   const real = await book_file(book, file, spn);
   if (seen.has(real)) {
@@ -980,9 +1010,6 @@ export async function book_load(book: Book, file: string, ns: string, seen: Map<
   const lines = text.split("\n");
   const body  = lines.slice();
   const al    : Record<Name, Name> = Object.create(null);
-  const hub   = (s: string): boolean => /^0x[0-9a-f]+\//.test(s);
-  const ok    = (s: string, lib: boolean): boolean => hub(s) === lib
-    && /^(\/|(\.\.\/)*)([A-Za-z_][\w-]*\/)*[A-Za-z_][\w-]*$/.test(s.replace(/^0x[0-9a-f]+\//, ""));
   for (let i = 0, at = 0; i < lines.length; at += lines[i].length + 1, i++) {
     const line = lines[i].trim();
     if (line === "" || line.startsWith("#")) {
@@ -1002,30 +1029,10 @@ export async function book_load(book: Book, file: string, ns: string, seen: Map<
       await book_load(book, BASE_BEND, "", seen, sp);
       continue;
     }
-    if (!m[1].endsWith(".bend")) {
-      throw Err(book, ctx_nil(), "an import of a .bend file", "'" + m[1] + "'", sp);
-    }
     if (m[2] in al) {
       throw Err(book, ctx_nil(), "a fresh alias (" + m[2] + " names an earlier import)", "'" + line + "'", sp);
     }
-    const bad = (to = "") => Err(book, ctx_nil(), "an import path of plain names (each starts with a letter or _, then letters, digits, _ and -)", "'" + m[1] + "'" + to, sp);
-    const nv  = /^([^/]*@[^/]*)\//.exec(m[1]);
-    const as  = nv === null ? m[1] : await name_hash(book, nv[1], sp) + m[1].slice(nv[1].length);
-    const rel = path.posix.normalize(as);
-    if (!ok(as.replace(/^\.\//, "").slice(0, -5), hub(as))) {
-      throw bad();
-    }
-    const got = await book_file(book, hub(as) ? BEND_LIB + "/" + rel : path.posix.resolve(dir, rel), sp);
-    const lib = fs.existsSync(BEND_LIB) ? fs.realpathSync(BEND_LIB) + "/" : "\0";
-    const in_lib = got.startsWith(lib);
-    const sub = (in_lib ? got.slice(lib.length)
-      : path.posix.relative(top, got)).replace(/\.bend$/, "");
-    if ((in_lib && !hub(sub)) || (hub(ns) && !in_lib)) {
-      throw Err(book, ctx_nil(), "an import on its side of the hub (a hub file imports only hub files, and a local path stays out of the hub's store)", "'" + m[1] + "'", sp);
-    }
-    if (!ok(sub, in_lib)) {
-      throw bad(" (resolves to '" + (in_lib ? got.slice(lib.length) : path.posix.relative(dir, got)) + "')");
-    }
+    const [got, sub] = await import_file(book, dir, top, ns, m[1], sp);
     al[m[2]] = sub;
     await book_load(book, got, sub, seen, sp, top);
   }
