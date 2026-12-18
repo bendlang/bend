@@ -738,7 +738,21 @@ export function term_higher(tm: LTerm, env: Env = null): HTerm {
     }
     case "Let": {
       const b = tm;
-      const v = b.v.map((x) => term_higher(x, env));
+      const bv = b.v;
+      const n = bv.length;
+      let v: HTerm[];
+      if (n === 0) {
+        v = [];
+      } else if (n === 1) {
+        v = [term_higher(bv[0], env)];
+      } else if (n === 2) {
+        v = [term_higher(bv[0], env), term_higher(bv[1], env)];
+      } else {
+        v = new Array(n);
+        for (let j = 0; j < n; j++) {
+          v[j] = term_higher(bv[j], env);
+        }
+      }
       return Let(b.k, b.i, v, (xs: HTerm[]) => {
         let e = env;
         for (let j = 0; j < xs.length; j++) {
