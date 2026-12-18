@@ -2798,20 +2798,18 @@ export function compile_book(book: Bend.Book): string {
   const wide = [...FL.bangs].some((k) => fun_of(k).live.some(([, , A]) =>
     ty_holds(A, { tags: "ADT Typ Qua Min Eql", not: true })));
   const dev = reach([...[...FL.bangs].map(seg_fid), ...wide ? clos : []]);
+  const emit = (s: Seg, lines: string[]) =>
+    (dev.has(s.fid) ? lines : ["#if !DEVICE", ...lines, "#endif"]).join("\n");
   const segs = all.filter((s) => !s.native && live.has(s.fid));
   const spins = all.filter((s) => s.native && live.has(s.fid));
   const tabs = c_header(segs, clos);
   // a spin may call one defined after it
   const img = [`CONSTV u64 STAT_IMG[] = { ${FL.img.join(", ") || 0} };`,
-    spins.map((s) => s.head + ";").join("\n"),
-    ...spins.map((s) => s.lines.join("\n"))].join("\n\n");
-  const text = segs.map((seg) => {
-    const out = [`  WL_CASE(${seg.fid})`, ...seg_text([...seg_take(seg),
-      "WL_OPEN", ...seg.spin ? ["WL_SPIN", ...seg.lines, "WL_SPUN"]
-        : seg.lines], 2), "  }}"];
-    return (dev.has(seg.fid) ? out : ["#if !DEVICE", ...out, "#endif"])
-      .join("\n");
-  }).join("\n\n");
+    spins.map((s) => emit(s, [s.head + ";"])).join("\n"),
+    ...spins.map((s) => emit(s, s.lines))].join("\n\n");
+  const text = segs.map((s) => emit(s, [`  WL_CASE(${s.fid})`, ...seg_text([
+    ...seg_take(s), "WL_OPEN", ...s.spin ? ["WL_SPIN", ...s.lines, "WL_SPUN"]
+      : s.lines], 2), "  }}"])).join("\n\n");
   const reqs = [...FL.effs.values()].map(([m, src]) => c_ids(src, m)).join("");
   // emitted C names no ids, so only the runtime is scanned
   const raw = c_ids(runtime_c("\0", "\0", "\0", "\0")).split("\0");
