@@ -2,9 +2,11 @@
 // ====
 
 function file_size_now(file) {
+  const error = io_active.files?.get(file)?.flush();
+  if (error) return io_tup(file, io_fail(error.code));
   const fs = require("fs");
   try {
-    const size = fs.fstatSync(file).size;
+    const size = fs.fstatSync(file >>> 0).size;
     // the EOVERFLOW errno, 84 on mac and 75 elsewhere. io_sys().mac reads
     // the same platform, but io_sys() binds libc through bun:ffi, and on a
     // host without it that ask threw where the size was already read, so

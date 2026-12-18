@@ -66,6 +66,22 @@ its setup fails. Since handles are affine, this keeps every parked fd
 open: an fd closed under the loop is a bug in the effect that closed it,
 and the number it freed may already belong to another open.
 
+`File.stdout()` and `File.stderr()` are exceptions: they borrow the
+standard streams. `File.close` leaves those streams open. Output to
+`File.stdout()` shares the buffer used by `IO.print` and `IO.write`;
+standard error stays unbuffered.
+
+`File.buffered(file)` opts a file into batching sequential writes up to
+64 KiB. A successful write can mean the bytes are still in the buffer.
+`File.flush(file)` hands the handle back with the result of sending those
+bytes to the OS. It does not guarantee durability. Flush before another
+handle or a child process needs to see the bytes, and before close if
+you need to handle an error. Reads, size queries and positioned writes on
+that handle flush it first, as do close and program exit.
+After a short write the buffer keeps only the unwritten suffix for a
+retry. A flush failure at close or exit stops the program unless it was
+already reported. Standard stream failures still stop the program.
+
 `Chan` instead owns a native heap block containing its row and buffered
 Terms, wrapped in a reference count at birth so a shared Data cell may
 hold it. Handle copies use the ordinary native reference count. Close wakes

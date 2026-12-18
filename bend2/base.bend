@@ -416,6 +416,27 @@ def File.size(file: File) ->
   import "./effs/file_size.c"
   import "./effs/file_size.js"
 
+# Standard output shares IO.print and IO.write's buffer. Standard error
+# is unbuffered. Closing either handle leaves the standard stream open.
+def File.stdout() -> IO(File):
+  import "./effs/file_write.c"
+  import "./effs/file_write.js"
+
+def File.stderr() -> IO(File):
+  import "./effs/file_write.c"
+  import "./effs/file_write.js"
+
+# Batch sequential writes on this handle. Flush before observing the same
+# destination through a different handle, and to check for delayed errors.
+def File.buffered(file: File) -> IO(File):
+  import "./effs/file_write.c"
+  import "./effs/file_write.js"
+
+# Send pending output to the OS, not necessarily to disk.
+def File.flush(file: File) -> IO(File & Result<&1, &1, U32 & String, Unit>):
+  import "./effs/file_write.c"
+  import "./effs/file_write.js"
+
 def File.write(file: File, data: String) ->
   IO(File & Result<&1, &1, U32 & String, Unit>):
   import "./effs/file_write.c"
