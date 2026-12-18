@@ -1,0 +1,45 @@
+{
+  "name": "bend",
+  "version": "2.0.40",
+  "description": "Agent skills for Bend \u2014 a proof-oriented language that blocks AI mistakes and runs in parallel on CPUs and GPUs.",
+  "author": {
+    "name": "HigherOrderCO",
+    "url": "https://github.com/HigherOrderCO"
+  },
+  "homepage": "https://bend-lang.com",
+  "repository": "https://github.com/bendlang/bend",
+  "license": "Apache-2.0",
+  "keywords": [
+    "bend",
+    "proof",
+    "dependent-types",
+    "parallel",
+    "gpu",
+    "cuda",
+    "metal",
+    "laws",
+    "type-checker",
+    "agent-skills"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Bend",
+    "shortDescription": "Proof-oriented parallel programming with the bend CLI",
+    "longDescription": "Bend is a dependently typed, affine language that checks in one linear bidirectional pass and runs massively parallel on CPU threads and GPUs. Skills cover the bend CLI (check, run, -o builds to binary/C/JS/BendTT, guide, base, publish), writing Python-shaped Bend with laws and proofs (LAWS.bend / PROOF.bend, --verdict), and parallel/GPU calls with f!(\u2026) plus +RTS --threads / --gpu. Install from https://bend-lang.com; read bend guide before writing code. No bundled MCP server \u2014 the CLI is the interface.",
+    "developerName": "HigherOrderCO",
+    "category": "Developer Tools",
+    "capabilities": [
+      "Read",
+      "Write"
+    ],
+    "logo": "./assets/logo.png",
+    "websiteURL": "https://bend-lang.com",
+    "supportURL": "https://discord.bend-lang.com",
+    "defaultPrompt": [
+      "Install Bend and run bend guide, then write a hello-world IO program.",
+      "Add a LAWS.bend claim and prove it in PROOF.bend; run bend PROOF.bend --verdict.",
+      "Parallelize this Bend function with a divide-and-conquer call and run it with !"
+    ],
+    "brandColor": "#111111"
+  }
+}

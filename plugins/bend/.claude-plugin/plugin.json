@@ -1,0 +1,23 @@
+{
+  "name": "bend",
+  "version": "2.0.40",
+  "description": "Agent skills for Bend \u2014 a proof-oriented language that blocks AI mistakes and runs in parallel on CPUs and GPUs.",
+  "author": {
+    "name": "HigherOrderCO",
+    "url": "https://github.com/HigherOrderCO"
+  },
+  "homepage": "https://bend-lang.com",
+  "repository": "https://github.com/bendlang/bend",
+  "license": "Apache-2.0",
+  "keywords": [
+    "bend",
+    "proof",
+    "dependent-types",
+    "parallel",
+    "gpu",
+    "laws",
+    "type-checker",
+    "agent-skills"
+  ],
+  "skills": "./skills/"
+}

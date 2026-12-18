@@ -210,6 +210,23 @@ def add_zero(x):
 - Community language server: [bend2-lsp](https://github.com/don2e4/bend2-lsp), with formatting, diagnostics, and hover.
 - Community workshop: [Bend 2 pocket workshop](https://np.github.io/bend-workshop/), the checker and JS compiler in one HTML page, with goals and proof tools, phone first.
 
+# Agent skills
+
+[`.agents/plugins/marketplace.json`](.agents/plugins/marketplace.json) lists
+the [`plugins/bend`](plugins/bend) package (CLI, laws, and parallel skills).
+Claude Code and Codex manifests ship with it but are optional for agents that
+only read the generic catalog.
+
+```bash
+# Claude Code
+claude plugin marketplace add bendlang/bend
+claude plugin install bend@bend
+
+# Codex
+codex plugin marketplace add bendlang/bend
+codex plugin add bend@bend
+```
+
 # Community
 
 - Website: https://bend-lang.com

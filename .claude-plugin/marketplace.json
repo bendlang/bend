@@ -1,0 +1,35 @@
+{
+  "name": "bend",
+  "description": "Agent skills for Bend \u2014 a proof-oriented language that blocks AI mistakes and runs in parallel on CPUs and GPUs.",
+  "owner": {
+    "name": "Bend",
+    "url": "https://github.com/bendlang"
+  },
+  "plugins": [
+    {
+      "name": "bend",
+      "displayName": "Bend",
+      "source": "./plugins/bend",
+      "description": "Write, check, prove, and run Bend programs with the bend CLI, LAWS.bend, and parallel/GPU calls.",
+      "version": "2.0.40",
+      "author": {
+        "name": "HigherOrderCO",
+        "url": "https://github.com/HigherOrderCO"
+      },
+      "homepage": "https://bend-lang.com",
+      "repository": "https://github.com/bendlang/bend",
+      "license": "Apache-2.0",
+      "category": "development",
+      "keywords": [
+        "bend",
+        "proof",
+        "dependent-types",
+        "parallel",
+        "gpu",
+        "laws",
+        "type-checker",
+        "agent-skills"
+      ]
+    }
+  ]
+}
