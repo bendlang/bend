@@ -317,7 +317,7 @@ export type Ctrs = Array<Ctr>;
 export type ADT  = { $: "ADT"; n: number; g: number; T: HTerm; c: Ctrs; b?: Bool; };
 export type Def  = { $: "Def"; n: number; x: number; T: HTerm; v: HTerm | null; e?: LTerm; b?: Bool; u?: Bool; i?: string[]; m?: string; l?: Bool; };
 export type TLD  = ADT | Def;
-export type Book = { tlds: Record<Name, TLD>; ctrs: Record<Name, Ctr>; order: Name[]; hols: number; tmps: Record<Name, Map<string, Name>>; };
+export type Book = { tlds: Record<Name, TLD>; ctrs: Record<Name, Ctr>; order: Name[]; hols: number; tmps: Record<Name, Map<string, Name>>; snf?: number; unf?: number; };
 
 // Context
 export type Ann = { q: Quant; k: Name; T: HTerm };
@@ -1478,12 +1478,17 @@ export function term_show(term: LTerm, top: number = -1, bnd: Name[] = [], file?
   return go(term, top);
 }
 
+// a page prints a term's normal form, which can be exponentially larger than
+// the term, or not exist. so it reads the term in a copy of the book that
+// holds a budget: past 2^20 unfolds a def stays folded, and past 2^16 nodes
+// the page keeps the form's first 1024 characters.
 export function expr_show(book: Book, x: Expr, bnd: Name[] = [], file?: File): string {
   if (typeof x === "string") {
     return x;
   } else {
-    const t = term_lower(term_snf(book, x), bnd.length);
-    return term_show(t, -1, bnd, file);
+    const pg = { ...book, snf: 1 << 16, unf: 1 << 20 };
+    const s  = term_show(term_lower(term_snf(pg, x), bnd.length), -1, bnd, file);
+    return pg.snf < 0 ? s.slice(0, 1024) + "..." : s;
   }
 }
 
@@ -2992,7 +2997,7 @@ export function term_wnf(book: Book, term: HTerm): HTerm {
         while (run < tld.n && run < frs.length && frs[frs.length - 1 - run].$ === "APP") {
           run += 1;
         }
-        if (run < tld.n || tld.v === null) {
+        if (run < tld.n || tld.v === null || (book.unf !== undefined && book.unf-- <= 0)) {
           break focus;
         }
         const rf: HTerm = tm;
@@ -3107,6 +3112,9 @@ export function term_wnf(book: Book, term: HTerm): HTerm {
 // ===
 
 export function term_snf(book: Book, term: HTerm): HTerm {
+  if (book.snf !== undefined && book.snf-- <= 0) {
+    return Ref("...");
+  }
   const tm = term_wnf(book, term);
   switch (tm.$) {
     case "Typ": {
