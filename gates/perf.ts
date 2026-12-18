@@ -399,6 +399,13 @@ if (import.meta.main) {
       return { bench, secs: mid(cs.map((c) => c.secs)),
         note: cs.map((c) => c.note).find((n) => n !== "") ?? "" };
     });
+    for (const c of cells) {
+      const seq = cells.find((s) => s.bench === c.bench && s.mode === 0)!;
+      if (c.note === "" && seq.note === "" && c.out !== seq.out) {
+        c.note = c.bench + " " + MODES[c.mode] + ": output " + c.out
+          + " differs from " + MODES[0] + " output " + seq.out;
+      }
+    }
     if (notes().length > 0) {
       console.log(notes().join("\n"));
       lib.verdict(0, 1);
