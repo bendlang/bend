@@ -213,7 +213,7 @@ async function shard_run(shard: Test[], pack: Buffer, tag: number,
   const got = await lib.ssh(node, shard_script(shard, tag), pack,
     20 * 60 * 1000);
   fs.writeFileSync(path.join(LOGS, String(tag) + ".txt"), got.out + got.err);
-  if (!got.out.includes(MARK + " built")) {
+  if (got.code !== 0 || !got.out.includes(MARK + " built")) {
     throw new Error("node", { cause: got.err });
   }
   const gots = shard_parse(shard, got.out);
