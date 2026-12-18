@@ -275,6 +275,11 @@ def IO.spawn(-A: Type, act: IO(A)) -> IO(Unit):
   import "./effs/spawn.c"
   import "./effs/spawn.js"
 
+# Evaluate f(0) off the native IO loop. JS evaluates it inline.
+def IO.eval(-A: Type, f: U32 -> A) -> IO(A):
+  import "./effs/eval.c"
+  import "./effs/eval.js"
+
 def IO.sleep(ms: U32) -> IO(Unit):
   import "./effs/sleep.c"
   import "./effs/sleep.js"

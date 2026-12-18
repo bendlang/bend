@@ -394,16 +394,17 @@ blocks while the child runs. On Linux, native builds need glibc 2.34 or newer
 to close inherited descriptors. It does not sandbox the child: callers must
 whether a command is trusted before executing it.
 
-A Bend program is a set of computations interleaved by one event loop, as in
-Node.js: one at a time, each runs its pure code, on every core through its
-[parallel calls](#parallelism), up to its next effect, and one that waits on a
-socket, a sleep or a channel steps aside for the others. `IO.fork` starts a
-computation and returns the channel its result will arrive on; `IO.join` waits
-for it. Underneath are `IO.spawn`, `Chan.new`, `Chan.send`, `Chan.recv` and
-`Chan.close`. `IO.within(A, ms, act)` races `act` against a deadline and answers
-`None{}` if the deadline wins. The action keeps running. The program ends when
-every computation is done, or reports a deadlock when the remaining ones all
-wait.
+One event loop interleaves computations at effects. `IO.fork` starts one and
+returns a channel; `IO.join` waits for its result. Underneath are `IO.spawn`,
+`Chan.new`, `Chan.send`, `Chan.recv` and `Chan.close`. `IO.within(A, ms, act)`
+answers `None{}` on timeout; the action keeps running. The program ends when
+all computations finish, or reports deadlock if all wait on channels.
+
+Pure code normally holds the loop until the next effect. `IO.eval(A, f)` runs
+`f(0)` off the native loop, so timers and other computations can proceed.
+Evaluations take turns using the CPU pool; meanwhile the loop runs pure code
+sequentially. Even `!` stays on the CPU then. JS calls `f(0)` inline, then
+yields before resuming.
 
 Every effect in Base is a def whose body is `import "./x.js"` plus a `.c` twin,
 implemented by a host function named after the def, lowercased, dots to
