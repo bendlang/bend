@@ -213,6 +213,64 @@ and its CPU. To also run on older Macs and on Intel ones, add
 work there, since Apple ships no static libc: link your own libraries by
 their `.a` and leave the system's dynamic.
 
+### A single CPU without an OS
+
+`BEND_HOST` names a C file to include instead of the native host and
+`main`. For a small example, run these commands from the repository root:
+
+```bash
+bend tests/io/host.bend -o hello.c
+clang -std=c11 -O2 -ffreestanding -I. -DBEND_HOST='"tests/io/host.c"' \
+  -include stdio.h -include stdlib.h -include string.h hello.c -o hello
+./hello
+```
+
+This prints `Hello, 42!`. The example uses the local C library. For a
+freestanding target use `-include mylibc.h` instead of the three headers
+and link your own support. The runtime includes only `stdint.h`, `stdbool.h`
+and `stdatomic.h`. Provide `NULL`, allocation (`malloc`, `calloc`,
+`realloc`, `free`), `memcpy`, `strlen`, `strerror`, `FILE`, `stdout`,
+`stderr`, `fwrite`, `fflush`, `fputs` and a non-returning `exit`. Your
+startup must run C constructors once before the entry point: they register
+the effects. As in a native build, provide any math and effect dependencies
+your program uses. The hook does not port OS effects such as files or
+sockets.
+
+The host runs `io_loop(corpus_setup(false, 1, bytes))` once, then
+`io_sync()`. The fixed span comes from `calloc` and includes one checked
+2048-word evaluation stack, the program's constants and heap. Running out
+fail-stops. IO records and text buffers allocate separately. Forks run
+sequentially; `!`, GPU builds and `+RTS` are not supported.
+
+The included file defines the entry point and these functions:
+
+```c
+static Term io_work(IoWork* w, IoCall call, IoPack pack);
+static void io_take(Env e);
+static void io_wait(Env e, bool block);
+```
+
+`tests/io/host.c` runs `call(w)` inline, counts the pending answers in
+`io_busy` and hands each back with `io_resume(e, w)` in `io_take`. The
+loop calls `io_wait` with `block` true when nothing can run, false to
+poll. This example has no timers or descriptors. To support timers, also
+supply `static u64 io_tick(void)` in monotonic nanoseconds and have
+`io_wait` resume due entries after removing them with `io_park_cut`.
+
+Programs that use float text need the corresponding host functions:
+
+```c
+static int f32_text(char* buf, f32 v);
+static Term f32_show(Env e, Term x);
+static Term f32_read(Env e, Term s);
+```
+
+The native `f32_show` calls `f32_text` with a 40-byte buffer and passes
+its byte count to `io_str`. `f32_read` consumes a Bend string and answers
+a `Maybe` of `F32`. Unlike an imported effect, the host is included by
+clang, so use the emitted `CID_Some` and `CID_None` directly, not
+`CID(Some)` and `CID(None)`. The example uses neither conversion.
+
 ## Compatibility
 
 The C side tracks the exact compiler version: the names above are the

@@ -3156,20 +3156,18 @@ const runtime_c = (tabs: string, spins: string, segs: string,
 #include <metal_stdlib>
 using namespace metal;
 #elif !BEND_RTC
+#ifndef BEND_HOST
 #ifdef __APPLE__
 #define _DARWIN_UNLIMITED_SELECT
 #else
 #define _GNU_SOURCE
 #endif
-#include <stdint.h>
-#include <stdbool.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <pthread.h>
 #include <sched.h>
-#include <stdatomic.h>
 #include <unistd.h>
 #include <signal.h>
 #include <sys/mman.h>
@@ -3177,6 +3175,10 @@ using namespace metal;
 #include <poll.h>
 #include <sys/select.h>
 #include <fcntl.h>
+#include <arpa/inet.h>
+#include <errno.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
 #endif
@@ -3188,6 +3190,10 @@ using namespace metal;
 #include <nvrtc.h>
 #include <sys/stat.h>
 #endif
+#endif
+#include <stdint.h>
+#include <stdbool.h>
+#include <stdatomic.h>
 #endif
 
 // Dialect
@@ -3288,11 +3294,15 @@ using namespace metal;
     STK(wi) = e.mem[(A) + wi]; \
   } \
   WL_PUSHN(N);
+#ifdef BEND_HOST
+#define WL_ROOM(N) if (sp - e.mem + (N) > STAT_OFF) err_post(e.mem, ERR_DEEP)
+#else
 #define WL_ROOM(N) \
   if (DEVICE && sp + (N) * CUBE >= e.mem + STAT_OFF + CUBE) { \
     err_post(e.mem, ERR_DEEP); \
     return 0; \
   }
+#endif
 
 // Types
 // =====
@@ -3358,7 +3368,12 @@ enum { ERR_RING = 1, ERR_TAGS, ERR_HEAP, ERR_FIDS, ERR_NATS, ERR_RFCS,
 #define LINE      16
 #define PAGE_BITS 7
 #define PAGE_LEN  (1ull << PAGE_BITS)
+#ifdef BEND_HOST
+// One lane; its checked stack lives in the fixed span.
+#define CUBE_T    1
+#else
 #define CUBE_T    128
+#endif
 #define CUBE      ((u64)CUBE_T * CUBE_T)
 #define CUBE_G    (1u << CUBE_LOG)
 #define LANES     ((u64)CUBE_T << CUBE_LOG)
@@ -3400,15 +3415,20 @@ enum { ERR_RING = 1, ERR_TAGS, ERR_HEAP, ERR_FIDS, ERR_NATS, ERR_RFCS,
 
 #if !DEVICE
 
-static u64*    CORPUS;
-static u64    ALC[CUBE_T][3 * NCLS_ALL] __attribute__((aligned(128)));
-static u32    KEEP_WORDS;
-static u32    CUBE_LOG = 7;
-static u32    bank_lock;
+static u64 ALC[CUBE_T][3 * NCLS_ALL] __attribute__((aligned(128)));
+static u32 KEEP_WORDS, bank_lock, pool_size, CUBE_LOG = 7;
+static u64 corpus_size;
+static Term f32_show(Env e, Term x);
+static Term f32_read(Env e, Term s);
 
-static u32             pool_size;
-static u32             pool_row;
-static u32             pool_done;
+#ifdef BEND_HOST
+#define corpus_grow(H, n) false
+#else
+static bool corpus_grow(u64* H, u64 need);
+static u64* CORPUS;
+static Term* io_stk;
+static bool io_gpu;
+static u32 pool_row, pool_done;
 static pthread_mutex_t pool_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  pool_wake = PTHREAD_COND_INITIALIZER;
 static pthread_cond_t  pool_join = PTHREAD_COND_INITIALIZER;
@@ -3432,8 +3452,6 @@ static CUmodule   gpu_lib;
 static CUfunction gpu_pso;
 static CUdeviceptr gpu_front;
 #endif
-static bool io_gpu;
-static DEV Term*  io_stk;
 
 static const char* CLI_HELP =
   "usage: %s [+RTS options -RTS] [arguments]\n"
@@ -3443,10 +3461,7 @@ static const char* CLI_HELP =
   "  --gpu-build       write the GPU program and exit\n"
   "  --help            show this text\n";
 
-static Term f32_show(Env e, Term x);
-static Term f32_read(Env e, Term s);
-static bool corpus_grow(u64* H, u64 need);
-
+#endif
 #else
 
 #define KEEP_WORDS CHUNK
@@ -3463,6 +3478,10 @@ typedef struct { u8 ar, resw, bangs, nofk; } Fid;
 typedef struct { u8 ar, hot; u16 spine; } Cid;
 
 ${tabs}
+
+#if defined(BEND_HOST) && (BANGS || BEND_METAL || BEND_CUDA)
+#error BEND_HOST requires a CPU program without !
+#endif
 
 #define TAB_AT(T, S, I) T[S < I ? S : I]
 
@@ -3587,6 +3606,9 @@ INLINE void err_post(DEV u64* H, u32 code) {
 static const char* ERR_TEXT[] = { ${ERRS.map((s) =>
   JSON.stringify(s)).join(",\n  ")} };
 
+#ifdef BEND_HOST
+#define err_fail(msg) (fputs(msg, stderr), exit(1))
+#else
 // First failure wins; others wait a second for it to terminate.
 FAR int err_claim(void) {
   static _Atomic uintptr_t first;
@@ -3603,12 +3625,6 @@ OUTLINE void err_fail(const char* msg) {
   _exit(1);
 }
 
-static void err_post(u64* H, u32 code) {
-  err_fail(ERR_TEXT[code]);
-}
-
-#define err_spun(e, n) 0
-
 // Flush if free, report the fault, then re-raise its signal.
 static void err_trap(int sig) {
   static const char line[] = ${JSON.stringify(`bend: ${ERRS[7]}\n`)};
@@ -3617,6 +3633,16 @@ static void err_trap(int sig) {
   signal(sig, SIG_DFL);
   raise(sig);
 }
+#endif
+
+static void err_post(u64* H, u32 code) {
+#ifdef BEND_HOST
+  if (code == ERR_HEAP) err_fail("host span exhausted");
+#endif
+  err_fail(ERR_TEXT[code]);
+}
+
+#define err_spun(e, n) 0
 
 #endif
 
@@ -4637,6 +4663,13 @@ extern "C" __global__ void window_dev(DEV u64* H, Term root, u32 w, u32 h,
 
 #if !DEVICE
 
+OUTLINE void* io_mem(void* mem) {
+  if (!mem) err_fail("host allocation failed");
+  return mem;
+}
+
+#ifndef BEND_HOST
+
 // Row
 // ===
 
@@ -4687,9 +4720,7 @@ static void* pool_try(void* at, u64 bytes) {
 
 static void* pool_mmap(u64 bytes) {
   void* p = pool_try(NULL, bytes);
-  if (p == MAP_FAILED) {
-    err_fail("reservation failed");
-  }
+  if (p == MAP_FAILED) err_fail("reservation failed");
   return p;
 }
 
@@ -4768,9 +4799,7 @@ static void* pool_work(void* arg) {
 
 OUTLINE void pool_open(void) {
   static bool up;
-  if (up) {
-    return;
-  }
+  if (up) return;
   up = true;
   for (u32 w = 1; w < pool_size; w += 1) {
     pthread_t tid;
@@ -4782,9 +4811,7 @@ OUTLINE void pool_open(void) {
 
 static int cpu_read(const char* path, long* a, long* b) {
   FILE* f = fopen(path, "r");
-  if (f == NULL) {
-    return 0;
-  }
+  if (!f) return 0;
   int n = fscanf(f, "%ld %ld", a, b);
   fclose(f);
   return n;
@@ -4797,8 +4824,7 @@ static long cpu_count(void) {
   if (sched_getaffinity(0, sizeof set, &set) == 0) {
     n = CPU_COUNT(&set);
   }
-  long q = 0;
-  long p = 0;
+  long q = 0, p = 0;
   if (cpu_read("/sys/fs/cgroup/cpu.max", &q, &p) != 2) {
     cpu_read("/sys/fs/cgroup/cpu/cpu.cfs_quota_us", &q, &p);
     cpu_read("/sys/fs/cgroup/cpu/cpu.cfs_period_us", &p, &p);
@@ -5195,9 +5221,7 @@ static void cube_run(u64* H, bool gpu) {
     turn_set(H, f);
   }
   while (!root_done(H)) {
-    if (f == 0) {
-      err_fail("frontier drained without a result");
-    }
+    if (!f) err_fail("frontier drained without a result");
     if (gpu) {
       gpu_pass(H);
       f = (u32)H[H_FRONT];
@@ -5208,8 +5232,7 @@ static void cube_run(u64* H, bool gpu) {
         u32 cur = row_grow((Env){ H, ALC[0] }, io_stk, 0, CUBE_G, want, f);
         rows = cur > f ? cur : f;
       }
-      for (u32 g = f; g != 0 && f < CUBE;
-        g = turn_take(H)) {
+      for (u32 g = f; g && f < CUBE; g = turn_take(H)) {
         rows = g > rows ? g : rows;
         pool_turn(true, rows);
       }
@@ -5218,9 +5241,7 @@ static void cube_run(u64* H, bool gpu) {
       ring_rewind(H, f > rows ? f : rows);
     }
     u32 ec = a32_load(a32_at(H, H_ERROR_CODE));
-    if (ec != 0) {
-      err_post(H, ec);
-    }
+    if (ec) err_post(H, ec);
   }
   a32_store(a32_at(H, H_CURSOR), 0);
 }
@@ -5231,13 +5252,9 @@ static void cube_run(u64* H, bool gpu) {
 // The cores map 8 GiB at a high base and double it in place; the banks move
 // up past the pages. The GPU maps its whole span once.
 
-static u64 corpus_size;
-
 static bool corpus_at(void* at, u64 size) {
   void* p = pool_try(at, size);
-  if (p != MAP_FAILED && p != at) {
-    munmap(p, size);
-  }
+  if (p != MAP_FAILED && p != at) munmap(p, size);
   return p == at;
 }
 
@@ -5250,11 +5267,17 @@ static void* corpus_map(u64 size) {
   return pool_mmap(size);
 }
 
+#endif
+
 static void corpus_lay(u64* H, u64 size) {
   u64 span = size / 8;
   u64 cap  = span > HEAP_OFF ? (span - HEAP_OFF) / (PAGE_LEN + 10) : 0;
   if (cap <= CUBE) {
+#ifdef BEND_HOST
+    err_post(H, ERR_HEAP);
+#else
     err_fail("the GPU span is under the rings, stacks and a page per lane");
+#endif
   }
   cap = cap < ~0u ? cap : ~0u - 1;
   u64 at = HEAP_OFF + (cap << PAGE_BITS);
@@ -5268,33 +5291,37 @@ static void corpus_lay(u64* H, u64 size) {
   a32_store_rel(a32_at(H, H_CAP), (u32)cap);
 }
 
+#ifndef BEND_HOST
 static bool corpus_grow(u64* H, u64 need) {
   bool ok = true;
   LOCK(bank_lock);
   while (ok && need > a32_load(a32_at(H, H_CAP))) {
     u64 more = corpus_size;
     ok = !io_gpu && more < 1ull << 43 && corpus_at((char*)H + more, more);
-    if (ok) {
-      corpus_lay(H, more * 2);
-    }
+    if (ok) corpus_lay(H, more * 2);
   }
   UNLOCK(bank_lock);
   return ok;
 }
 
-static u64* corpus_setup(bool gpu, long threads, u64 bytes) {
-  io_gpu     = gpu;
+#endif
+
+static u64* corpus_setup(bool gpu, long threads, u64 size) {
+#ifdef BEND_HOST
+  if (gpu || threads != 1 || size > SIZE_MAX) err_fail("invalid host setup");
+  u64* H = io_mem(calloc(1, size));
+#else
+  io_gpu = gpu;
+  size = (!gpu ? 1ull << 33 : size ? size : gpu_span()) & ~16383ull;
+  u64* H = CORPUS = gpu ? gpu_map(size) : corpus_map(size);
+#endif
   KEEP_WORDS = gpu ? CHUNK : CAP_WORDS;
-  u64 size   = (!gpu ? 1ull << 33 : bytes != 0 ? bytes : gpu_span())
-    & ~16383ull;
-  CORPUS     = gpu ? gpu_map(size) : corpus_map(size);
-  u64* H     = CORPUS;
   corpus_lay(H, size);
   memcpy(H + STAT_OFF, STAT_IMG, STAT_LEN * sizeof(u64));
   a32_store(a32_at(H, H_BUMP), 1);
-  if (gpu) {
-    gpu_load(size);
-  }
+#ifndef BEND_HOST
+  if (gpu) gpu_load(size);
+#endif
   pool_size = threads < 1 ? 1 : threads < CUBE_T ? threads : CUBE_T;
   return H;
 }
@@ -5302,9 +5329,12 @@ static u64* corpus_setup(bool gpu, long threads, u64 bytes) {
 OUTLINE Term corpus_eval(u64* H, Term t) {
   Env  e = { H, ALC[0] };
   Term rv[WL_RESW];
+#ifdef BEND_HOST
+  work_loop(e, H + STAK_OFF, t, true);
+#else
   while ((t = work_loop(e, io_stk, t, !BANGS && pool_size == 1)) != 0) {
     u64 tl = task_tail(t);
-    if ((u32)H[tl + 1] != 0) {
+    if ((u32)H[tl + 1]) {
       task_deal(H, t, 0, 0, NULL);
       pool_open();
       cube_run(H, false);
@@ -5318,14 +5348,11 @@ OUTLINE Term corpus_eval(u64* H, Term t) {
       ring_push(H, 0, t);
       cube_run(H, true);
       t = task_deliver(H, cont, idx, rv, root_take(H, rv));
-      if (t == 0) {
-        break;
-      }
+      if (!t) break;
     }
   }
-  if (!root_done(H)) {
-    err_fail("a delivery lost");
-  }
+#endif
+  if (!root_done(H)) err_fail("a delivery lost");
   root_take(H, rv);
   return rv[0];
 }
@@ -5333,13 +5360,7 @@ OUTLINE Term corpus_eval(u64* H, Term t) {
 // Io
 // ==
 
-// Text uses WHATWG UTF-8. io_sys_addr rejects octal-looking leading zeros.
-// macOS poll misses FIFO EOF: io_wait selects, sized to the highest fd.
-
-#include <arpa/inet.h>
-#include <errno.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
+// Text uses WHATWG UTF-8.
 
 #define IO_PARK TERM_HOLE
 
@@ -5351,69 +5372,34 @@ typedef void (*IoCall)(IoWork* w);
 typedef Term (*IoPack)(Env e, IoWork* w);
 
 struct IoWork {
-  intptr_t hand;
-  intptr_t made;
+  intptr_t hand, made;
   u32      word;
   u64      size;
-  char*    data;
-  char*    text;
+  char     *data, *text;
   u32      code;
   IoCall   call;
   IoPack   pack;
-  Term     cont;
-  Term     item;
+  Term     cont, item;
   u64      time;
   short    evts;
-  IoWork*  next;
-  IoWork*  prev;
+  IoWork   *next, *prev;
 };
 
 typedef Term (*Effect)(Env e, Term* f, IoWork* w);
 
 Effect io_eff_rows[sizeof CID_T / sizeof *CID_T];
-static u32    io_live;
-
-OUTLINE void* io_mem(void* mem) {
-  if (mem == NULL) {
-    err_fail("host allocation failed");
-  }
-  return mem;
-}
-
-static int io_sys_addr(const char* host, u32 port, struct sockaddr_in* at) {
-  *at = (struct sockaddr_in){ .sin_family = AF_INET,
-    .sin_port = htons((uint16_t)port) };
-  for (const char* p = host; *p != 0; p += 1) {
-    if ((p == host || p[-1] == '.') && *p == '0'
-      && p[1] >= '0' && p[1] <= '9') {
-      return -1;
-    }
-  }
-  return port > 65535 || inet_pton(AF_INET, host, &at->sin_addr) != 1
-    ? -1 : 0;
-}
-
-static int    io_argc;
+static u32 io_live, io_busy;
+static int io_argc;
 static char** io_argv;
+static IoWork *io_runs, *io_park, *io_jobs;
 
 static void io_eff(u32 cid, Effect run) {
-  if (io_eff_rows[cid] != NULL) {
-    err_fail("two effects register one request");
-  }
+  if (io_eff_rows[cid]) err_fail("two effects register one request");
   io_eff_rows[cid] = run;
 }
 
-static u64 io_sys_end(IoWork* w, ssize_t n) {
-  w->code = n < 0 ? (u32)errno : 0;
-  return n < 0 ? 0 : (u64)n;
-}
-
-static IoWork* io_runs;
-static IoWork* io_park;
-static IoWork* io_jobs;
-
 static void io_push(IoWork** q, IoWork* a) {
-  IoWork* l = *q != NULL ? *q : a;
+  IoWork* l = *q ? *q : a;
   a->next = l->next;
   l->next = a;
   *q      = a;
@@ -5427,7 +5413,7 @@ static IoWork* io_pop(IoWork** q) {
 }
 
 static void io_spawn(Term m) {
-  IoWork* a = io_mem(calloc(1, sizeof(IoWork)));
+  IoWork* a = io_mem(calloc(1, sizeof *a));
   a->cont  = m;
   a->item  = term_clo(FID(IO~emit), 0);
   io_push(&io_runs, a);
@@ -5438,7 +5424,7 @@ static void io_spawn(Term m) {
 // their park order).
 static void io_park_add(IoWork* w) {
   IoWork* p = io_park;
-  if (p == NULL || p->time - 1 <= w->time - 1) {
+  if (!p || p->time - 1 <= w->time - 1) {
     io_push(&io_park, w);
   } else {
     while (p->next->time - 1 <= w->time - 1) {
@@ -5456,7 +5442,7 @@ static void io_park_cut(IoWork* w) {
   io_park = w->next == w ? NULL : io_park == w ? w->prev : io_park;
 }
 
-#define io_parked(a) for (IoWork* a = io_park; a != NULL; \
+#define io_parked(a) for (IoWork* a = io_park; a; \
   a = a->next != io_park ? a->next : NULL)
 
 static Term io_wait_on(IoWork* w, int fd, short evts, u64 time, IoPack more) {
@@ -5469,23 +5455,21 @@ static Term io_wait_on(IoWork* w, int fd, short evts, u64 time, IoPack more) {
 }
 
 static void io_lost(void) {
+#ifndef BEND_HOST
   if (errno == EPIPE) {
     signal(SIGPIPE, SIG_DFL);
     raise(SIGPIPE);
   }
+#endif
   err_fail("a short write on a standard stream");
 }
 
 OUTLINE void io_out(FILE* h, const char* data, u64 len) {
-  if (fwrite(data, 1, len, h) != len) {
-    io_lost();
-  }
+  if (fwrite(data, 1, len, h) != len) io_lost();
 }
 
 OUTLINE void io_sync(void) {
-  if (fflush(stdout) != 0) {
-    io_lost();
-  }
+  if (fflush(stdout)) io_lost();
 }
 
 static u64 io_utf8(char* buf, u64 c) {
@@ -5626,15 +5610,44 @@ static Term io_box(Env e, u64 cid, Term v) {
 }
 
 static Term io_err(Env e, u32 code, const char* text) {
-  const char* s = text != NULL ? text : strerror((int)code);
+  const char* s = text ? text : strerror((int)code);
   return io_tup(e, code, io_str(e, s, strlen(s)));
 }
 
 #define io_fail(e, code, text) io_box(e, CID(Fail), io_err(e, code, text))
 
+static void io_resume(Env e, IoWork* a) {
+  Term x = a->pack(e, a);
+  if (x != IO_PARK) {
+    a->item = x;
+    io_push(&io_runs, a);
+  }
+}
+
+#ifdef BEND_HOST
+OUTLINE void io_loop(u64* H);
+#include BEND_HOST
+#else
+
+static u64 io_sys_end(IoWork* w, ssize_t n) {
+  w->code = n < 0 ? (u32)errno : 0;
+  return n < 0 ? 0 : (u64)n;
+}
+
+// Reject octal-looking leading zeros.
+static int io_sys_addr(const char* host, u32 port, struct sockaddr_in* at) {
+  *at = (struct sockaddr_in){ .sin_family = AF_INET,
+    .sin_port = htons((uint16_t)port) };
+  for (const char* p = host; *p; p += 1) {
+    if ((p == host || p[-1] == '.') && *p == '0'
+      && p[1] >= '0' && p[1] <= '9') return -1;
+  }
+  return port > 65535 || inet_pton(AF_INET, host, &at->sin_addr) != 1
+    ? -1 : 0;
+}
+
 static pthread_mutex_t io_gate = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  io_bell = PTHREAD_COND_INITIALIZER;
-static u32             io_busy;
 static u32             io_size;
 static int             io_wake_fd[2];
 
@@ -5643,9 +5656,7 @@ static void io_take(Env e) {
   ssize_t n;
   while ((n = read(io_wake_fd[0], acts, sizeof acts)) > 0) {
     for (u32 i = 0; i < (u32)n / sizeof(IoWork*); i += 1) {
-      IoWork* a = acts[i];
-      a->item   = a->pack(e, a);
-      io_push(&io_runs, a);
+      io_resume(e, acts[i]);
       io_busy -= 1;
     }
   }
@@ -5654,9 +5665,7 @@ static void io_take(Env e) {
 static void* io_help(void* arg) {
   for (;;) {
     pthread_mutex_lock(&io_gate);
-    while (io_jobs == NULL) {
-      pthread_cond_wait(&io_bell, &io_gate);
-    }
+    while (!io_jobs) pthread_cond_wait(&io_bell, &io_gate);
     IoWork* a = io_pop(&io_jobs);
     pthread_mutex_unlock(&io_gate);
     a->call(a);
@@ -5690,73 +5699,58 @@ static bool io_bit(u8* set, int fd, bool put) {
   return *at >> fd % 8 & 1;
 }
 
+// macOS poll misses FIFO EOF: select, sized to the highest fd.
 static void io_wait(Env e, bool block) {
+  static u64 look;
   int top  = io_wake_fd[0];
-  u64 soon = io_park != NULL ? io_park->next->time : 0;
+  u64 soon = io_park ? io_park->next->time : 0;
+  if (!block) {
+    u64 now = io_tick();
+    if (now < look && soon - 1 >= now) return;
+    look = now + 10000000;
+  }
   io_parked(a) {
-    if (a->evts != 0 && (int)a->word > top) {
-      top = (int)a->word;
-    }
+    if (a->evts && (int)a->word > top) top = (int)a->word;
   }
   u64 len = (u64)top / 64 * 8 + 8;
   u8* set = io_mem(calloc(2, len));
   io_bit(set, io_wake_fd[0], true);
   io_parked(a) {
-    if (a->evts != 0) {
-      io_bit(set + (a->evts == POLLOUT) * len, (int)a->word, true);
-    }
+    if (a->evts) io_bit(set + (a->evts == POLLOUT) * len, (int)a->word, true);
   }
   u64 tick = io_tick();
   u64 ms = soon > tick && block ? (soon - tick) / 1000000 + 1 : 0;
   struct timeval tv = { ms / 1000, ms % 1000 * 1000 };
   io_sync();
   if (select(top + 1, (fd_set*)set, (fd_set*)(set + len), NULL,
-    soon == 0 && block ? NULL : &tv) < 0) {
-    if (errno != EINTR) {
-      err_fail("the poller failed");
-    }
+    !soon && block ? NULL : &tv) < 0) {
+    if (errno != EINTR) err_fail("the poller failed");
     memset(set, 0, 2 * len);
   }
-  if (io_bit(set, io_wake_fd[0], false)) {
-    io_take(e);
-  }
+  if (io_bit(set, io_wake_fd[0], false)) io_take(e);
   u64     now  = io_tick();
   IoWork* todo = io_park;
   io_park = NULL;
-  while (todo != NULL) {
-    IoWork* a   = io_pop(&todo);
-    bool    due = (a->evts != 0
+  while (todo) {
+    IoWork* a = io_pop(&todo);
+    bool due = (a->evts
         && io_bit(set + (a->evts == POLLOUT) * len, (int)a->word, false))
-      || (a->time != 0 && a->time <= now);
-    if (!due) {
-      io_park_add(a);
-      continue;
-    }
-    Term x = a->pack(e, a);
-    if (x != IO_PARK) {
-      a->item = x;
-      io_push(&io_runs, a);
-    }
+      || (a->time && a->time <= now);
+    if (due) io_resume(e, a);
+    else io_park_add(a);
   }
   free(set);
 }
 
 static int f32_text(char* buf, f32 v) {
-  int n = 0;
-  int p = 0;
-  if (v != v) {
-    return sprintf(buf, "nan");
-  }
+  int n = 0, p = 0;
+  if (v != v) return sprintf(buf, "nan");
   for (; p < 9; p += 1) {
     n = snprintf(buf, 40, "%.*e", p, (double)v);
-    if (strtof(buf, NULL) == v) {
-      break;
-    }
+    if (strtof(buf, NULL) == v) break;
   }
   char* ep = strchr(buf, 'e');
-  if (ep == NULL) {
-    return n;
-  }
+  if (!ep) return n;
   int ex = atoi(ep + 1);
   if (ex >= 21 || ex <= -7) {
     return (int)(ep - buf) + sprintf(ep, "e%+d", ex);
@@ -5789,6 +5783,8 @@ static Term f32_read(Env e, Term s) {
   return out;
 }
 
+#endif
+
 // Run
 // ===
 
@@ -5815,14 +5811,10 @@ static void io_step(Env e, IoWork* a) {
       io_sync();
       exit((int)(u32)fs[0]);
     }
-    if (io_eff_rows[c] == NULL) {
-      err_fail("an alien request");
-    }
+    if (!io_eff_rows[c]) err_fail("an alien request");
     a->cont = fs[n - 1];
     Term x  = io_eff_rows[c](e, fs, a);
-    if (x == IO_PARK) {
-      return;
-    }
+    if (x == IO_PARK) return;
     a->item = x;
   }
   io_push(&io_runs, a);
@@ -5830,40 +5822,22 @@ static void io_step(Env e, IoWork* a) {
 
 OUTLINE void io_loop(u64* H) {
   Env e = { H, ALC[0] };
-  io_stk = pool_stack();
-  signal(SIGPIPE, SIG_IGN);
-  if (pipe(io_wake_fd) || fcntl(io_wake_fd[0], F_SETFL, O_NONBLOCK)) {
-    err_fail("the event loop failed to open");
-  }
-  Term m = corpus_eval(H, term_tsk(MAIN_FID, task_node(e, MAIN_FID,
-    TERM_HOLE, 0, 0)));
-  io_spawn(m);
-  u64 look = 0;
-  for (u32 n = 0;; n += 1) {
-    if (io_runs == NULL) {
-      if (io_live == 0) {
-        return;
-      }
-      if (io_park == NULL && io_busy == 0) {
+  io_spawn(corpus_eval(H, term_tsk(MAIN_FID,
+    task_node(e, MAIN_FID, TERM_HOLE, 0, 0))));
+  for (u32 n = 0; io_live; n += 1) {
+    if (!io_runs) {
+      if (!io_park && !io_busy) {
         io_sync();
         err_fail("deadlock: every computation waits on a channel");
       }
       io_wait(e, true);
-      continue;
-    }
-    if ((n & 63) == 0) {
-      if (io_busy != 0) {
-        io_take(e);
+    } else {
+      if ((n & 63) == 0) {
+        if (io_busy) io_take(e);
+        if (io_park) io_wait(e, false);
       }
-      if (io_park != NULL) {
-        u64 now = io_tick();
-        if (now >= look || io_park->next->time - 1 < now) {
-          look = now + 10000000;
-          io_wait(e, false);
-        }
-      }
+      io_step(e, io_pop(&io_runs));
     }
-    io_step(e, io_pop(&io_runs));
   }
 }
 
@@ -5875,11 +5849,13 @@ ${reqs}
 // Main
 // ====
 
+#ifndef BEND_HOST
 int main(int argc, char** argv) {
   long   thr = cpu_count();
   int    gpu = -1;
   u64    mem = 0;
-  char*  env = strdup(getenv("BENDRTS") != NULL ? getenv("BENDRTS") : "");
+  char*  env = getenv("BENDRTS");
+  env = strdup(env ? env : "");
   char** rts = malloc((argc + strlen(env) + 1) * sizeof(char*));
   int    nr  = 0;
   bool   in  = false;
@@ -5906,11 +5882,10 @@ int main(int argc, char** argv) {
   }
   for (int i = 0; i < nr; i += 1) {
     const char* a = rts[i];
-    const char* v = i + 1 < nr && rts[i + 1] != NULL ? rts[i + 1] : "";
+    const char* v = i + 1 < nr && rts[i + 1] ? rts[i + 1] : "";
     char*       end;
-    if (a == NULL) {
-      continue;
-    } else if (!strcmp(a, "--help")) {
+    if (!a) continue;
+    if (!strcmp(a, "--help")) {
       printf(CLI_HELP, argv[0]);
       return 0;
     } else if (!strcmp(a, "--gpu-build")) {
@@ -5940,14 +5915,19 @@ int main(int argc, char** argv) {
       return 1;
     }
   }
-  const char* why = gpu != 0 && BANGS != 0 ? gpu_probe() : "";
-  if (gpu == 1 && BANGS != 0 && why != NULL) {
-    err_fail(why);
+  const char* why = gpu && BANGS ? gpu_probe() : "";
+  if (gpu == 1 && BANGS && why) err_fail(why);
+  u64* H = corpus_setup(!why, thr, mem);
+  io_stk = pool_stack();
+  signal(SIGPIPE, SIG_IGN);
+  if (pipe(io_wake_fd) || fcntl(io_wake_fd[0], F_SETFL, O_NONBLOCK)) {
+    err_fail("the event loop failed to open");
   }
-  io_loop(corpus_setup(why == NULL, thr, mem));
+  io_loop(H);
   io_sync();
   return 0;
 }
+#endif
 
 #endif
 `.slice(1);
