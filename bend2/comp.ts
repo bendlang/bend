@@ -222,7 +222,7 @@ const OPERATIONS: Record<string, Intr> = Object.setPrototypeOf({
     size: "tup_new($0, $0.length)",
   }).map(([k, JS]) => ["Array." + k, { C: null, JS }])),
   "Array.clone": {
-    C:  ["$0", "blk_copy(e, $0)"],
+    C:  ["$0", "blk_copy(e, $0, -1)"],
     JS: "tup_new($0, $0.slice())",
   },
   ...Object.fromEntries(Object.entries({
@@ -1559,21 +1559,30 @@ function val_unbox(sc: Scope, v: Val, lay: Lay): Val {
 // Arr
 // ===
 
-function arr_cells(sc: Scope, l: string, at: string, el: Lay,
-  box: string): Val {
-  return val_new(emit_hold(sc, el.ks.map((k, j) => k === "box"
-    ? box.replaceAll("$", `${l} + ${at} + ${j}`)
-    : `blk_read(e.mem, ${lay_arr(el).arr}, ${l}, ${at} + ${j})`), "c",
-  el.ks), el);
+function arr_cells(sc: Scope, a: string, el: Lay, index?: string,
+  set?: Val): Val {
+  const { arr } = lay_arr(el);
+  const l = emit_alias(sc, arr_loc(sc, a), "l");
+  const at = index ? emit_alias(sc, index, "at") : "0";
+  const keep = index ? Number(!set) : `blk_shr(${a})`;
+  const cells = el.ks.map((_, j) => arr ? `e.mem[${l} + ${at} + ${j}]`
+    : `*blk_ptr(e.mem, ${l}, ${at} + ${j})`);
+  const old = emit_hold(sc, cells.map((w, j) => el.ks[j] === "box"
+    ? `blk_keep(e, &${w}, ${keep})` : w), "c", el.ks);
+  if (set) {
+    val_own(val_to(sc, set, el)).forEach((w, j) =>
+      file_push(sc, `${cells[j]} = ${w};`));
+  }
+  if (!index) file_push(sc, `blk_free(e, ${a});`);
+  return val_new(old, el);
 }
 
 function arr_new(sc: Scope, d: string, v: Val, el: Lay): string {
   const { arr, lgs } = lay_arr(el);
   const ws = val_own(val_to(sc, v, el));
   const fv = name_local(sc, "fv");
-  file_push(sc, `Term ${fv}[${ws.length || 1}];`,
-    ...ws.map((w, j) => `${fv}[${j}] = ${w};`));
-  return `blk_new(e, ${arr}, ${d}, ${lgs}, ${ws.length}, ${fv})`;
+  file_push(sc, `Term ${fv}[${1 << lgs}] = { ${ws.join(", ") || 0} };`);
+  return `blk_new(e, ${arr}, ${d}, ${lgs}, ${fv})`;
 }
 
 function arr_q(k: Kind): boolean {
@@ -1587,38 +1596,18 @@ function arr_loc(sc: Scope, a: string): string {
     ? `${a} == h${i} ? q${i} : ${s}` : s, `blk_loc(e.mem, ${a})`);
 }
 
-function arr_op(sc: Scope, k: string, el: Lay, args: Val[]): Val {
-  const { arr, lgs } = lay_arr(el);
-  if (k === "Array.new") {
-    return val_new([arr_new(sc, args[0].ws[0], args[1], el)], BOX);
+function arr_op(sc: Scope, k: string, el: Lay, [x, y, set]: Val[]): Val {
+  if (k === "Array.new") return val_new([arr_new(sc, x.ws[0], y, el)], BOX);
+  const { lgs } = lay_arr(el);
+  const a = emit_alias(sc, val_own(x)[0], "a"), i = y?.ws[0];
+  const out = y ? arr_cells(sc, a, el, k === "Array.get_unchecked"
+    ? `((u32)${i} << ${lgs})` : `blk_at(${a}, ${i}, ${lgs})`, set)
+    : val_new([`(1ull << (blk_cls(${a}) - ${lgs}))`], W32);
+  if (k === "Array.set") {
+    val_sink(sc, out);
+    return val_new([a], BOX);
   }
-  const a = emit_alias(sc, val_own(args[0])[0], "a");
-  if (k === "Array.size") {
-    return val_new([a, `(1ull << (blk_cls(${a}) - ${lgs}))`],
-      lay_pack([["Tuple", [BOX, W32]]]));
-  }
-  const raw = k === "Array.get_unchecked";
-  const get = raw || k === "Array.get";
-  const [l, at] = emit_hold(sc, [arr_loc(sc, a), raw
-    ? `((u32)${args[1].ws[0]} << ${lgs})`
-    : `blk_at(${a}, ${args[1].ws[0]}, ${lgs})`], "at");
-  const old = arr_cells(sc, l, at, el, get ? "blk_keep(e, $)" : "e.mem[$]");
-  if (!get) {
-    val_own(val_to(sc, args[2], el)).forEach((w, j) => file_push(sc,
-      `blk_write(e.mem, ${arr}, ${l}, ${at} + ${j}, ${w});`));
-    if (k !== "Array.swap") {
-      val_sink(sc, old);
-      return val_new([a], BOX);
-    }
-  }
-  return val_new([a, ...old.ws], lay_pack([["Tuple", [BOX, el]]]));
-}
-
-function arr_leaf(sc: Scope, s: string, el: Lay): Val {
-  const got = arr_cells(sc, arr_loc(sc, s), "0", el,
-    `blk_shr(${s}) ? blk_keep(e, $) : e.mem[$]`);
-  file_push(sc, `blk_free(e, ${s});`);
-  return got;
+  return val_new([a, ...out.ws], lay_pack([["Tuple", [BOX, out.lay]]]));
 }
 
 // Bind
@@ -2594,8 +2583,8 @@ function emit_match(sc: Scope, x: Of<"Mat"> | Of<"Efq">,
         return [`blk_cls(${sw}) ${leaf ? "==" : "!="} ${lay_arr(el).lgs}`, h,
           () => {
             val_own(u);
-            return leaf ? [arr_leaf(sc, sw, el)] : emit_hold(sc,
-              [0, 1].map((hi) => `blk_half(e, ${sw}, ${hi})`), "h")
+            return leaf ? [arr_cells(sc, sw, el)] : emit_hold(sc,
+              [0, 1].map((hi) => `blk_copy(e, ${sw}, ${hi})`), "h")
               .map((w) => val_new([w], BOX));
           }];
       }
@@ -3323,12 +3312,7 @@ typedef struct {
 #endif
 } Env;
 
-typedef struct {
-  u64 off;
-  u32 rd;
-  u32 wr;
-  u32 top;
-} Bank;
+typedef struct { u64 off; u32 rd, wr, top; } Bank;
 
 #if DEVICE
 typedef u32 u32a;
@@ -3355,35 +3339,19 @@ typedef u32 __attribute__((may_alias)) u32a;
 enum { ERR_RING = 1, ERR_TAGS, ERR_HEAP, ERR_FIDS, ERR_NATS, ERR_RFCS,
   ERR_DEEP, ERR_ARRS, ERR_CNTS };
 
-#define LINE      16
-#define PAGE_BITS 7
-#define PAGE_LEN  (1ull << PAGE_BITS)
-#define CUBE_T    128
-#define CUBE      ((u64)CUBE_T * CUBE_T)
-#define CUBE_G    (1u << CUBE_LOG)
-#define LANES     ((u64)CUBE_T << CUBE_LOG)
-#define RING_LEN  (1ull << (17 - CUBE_LOG))
-#define STAK_LEN  (1ull << 11)
-#define NCLS      8
-#define NCLS_ALL  32
-#define IO_HELP   64
+enum { LINE = 16, PAGE_BITS = 7, CUBE_T = 128, NCLS = 8, NCLS_ALL = 32,
+  IO_HELP = 64, TG_HOLD = 2304, CHUNK = 256, CAP_WORDS = 32768, RUN_CLASS = 10 };
+enum { H_BUMP, H_CAP, H_CURSOR = LINE, H_FRONT, H_GROUPS,
+  H_ROOT_DONE = 2 * LINE, H_ERROR_CODE = 3 * LINE, H_ROOT_WORD = 4 * LINE };
+#define H_BANK (H_ROOT_WORD + WL_RESW)
 
-#define TG_HOLD   2304
-#define CHUNK     256
-#define CAP_WORDS 32768
-#define QUANTUM   (DEVICE ? PAGE_LEN \
-  : KEEP_WORDS < 32 * PAGE_LEN ? KEEP_WORDS : 32 * PAGE_LEN)
+#define PAGE_LEN (1ull << PAGE_BITS)
+#define CUBE ((u64)CUBE_T * CUBE_T)
+#define CUBE_G (1u << CUBE_LOG)
+#define LANES ((u64)CUBE_T << CUBE_LOG)
+#define RING_LEN (1ull << (17 - CUBE_LOG))
+#define STAK_LEN (1ull << 11)
 #define RING_WORDS ((1ull << 10) + 2)
-
-#define H_BUMP       0
-#define H_CAP        1
-#define H_CURSOR     LINE
-#define H_FRONT      (H_CURSOR + 1)
-#define H_GROUPS     (H_CURSOR + 2)
-#define H_ROOT_DONE  (2 * LINE)
-#define H_ERROR_CODE (3 * LINE)
-#define H_ROOT_WORD  (4 * LINE)
-#define H_BANK       (H_ROOT_WORD + WL_RESW)
 
 #define PAGE_UP(n) (((n) + PAGE_LEN - 1) & ~(PAGE_LEN - 1))
 #define ALC_OFF  PAGE_UP(H_BANK + 3 * NCLS_ALL)
@@ -3400,15 +3368,11 @@ enum { ERR_RING = 1, ERR_TAGS, ERR_HEAP, ERR_FIDS, ERR_NATS, ERR_RFCS,
 
 #if !DEVICE
 
-static u64*    CORPUS;
-static u64    ALC[CUBE_T][3 * NCLS_ALL] __attribute__((aligned(128)));
-static u32    KEEP_WORDS;
-static u32    CUBE_LOG = 7;
-static u32    bank_lock;
-
-static u32             pool_size;
-static u32             pool_row;
-static u32             pool_done;
+static u64* CORPUS;
+static u64 ALC[CUBE_T][3 * NCLS_ALL] __attribute__((aligned(128)));
+static u32 KEEP_WORDS, CUBE_LOG = 7, bank_lock;
+#define QUANTUM (io_gpu ? CHUNK : 32 * PAGE_LEN)
+static u32 pool_size, pool_row, pool_done;
 static pthread_mutex_t pool_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  pool_wake = PTHREAD_COND_INITIALIZER;
 static pthread_cond_t  pool_join = PTHREAD_COND_INITIALIZER;
@@ -3445,14 +3409,14 @@ static const char* CLI_HELP =
 
 static Term f32_show(Env e, Term x);
 static Term f32_read(Env e, Term s);
-static bool corpus_grow(u64* H, u64 need);
+static u32 corpus_take(u64* H, u32 pages, bool large);
 
 #else
 
 #define KEEP_WORDS CHUNK
+#define QUANTUM PAGE_LEN
 #define f32_show(e, x) (err_post(e.mem, ERR_FIDS), 0)
 #define f32_read(e, s) (err_post(e.mem, ERR_FIDS), 0)
-#define corpus_grow(H, n) (*e.stop = 1, false)
 
 #endif
 
@@ -3693,40 +3657,50 @@ A32_LOOP(fadd, f32_rewrap(f32_unbox(o) + f32_unbox(v)))
 
 #define bank_at(H, c) ((DEV Bank*)((H) + H_BANK) + (c))
 
-INLINE u64 bank_pop(DEV u64* H, u32 c) {
-  DEV Bank* b = bank_at(H, c);
-  u64 got = 0;
-  LOCK(bank_lock);
-  u32 t = a32_sub(&b->rd, 1);
-  if ((int)t > 0) {
-    got = H[b->off + t - 1];
-  } else {
-    a32_add(&b->rd, 1);
-  }
-  if (!DEVICE) {
-    b->wr = b->top = b->rd;
-  }
-  UNLOCK(bank_lock);
-  return got;
+#if !DEVICE
+// CPU runs grow down, clear of small generations growing up. Only the
+// bank lock touches bins or boundary tags: lengths at both free ends.
+typedef struct { u32 len, prev, next; } Run;
+static Run* runs;
+static u32 bins[32], low = 1;
+
+static u32 run_cut(u32 p) {
+  Run r = runs[p];
+  if (r.prev) runs[r.prev].next = r.next;
+  else bins[31 - clz(r.len)] = r.next;
+  runs[r.next].prev = r.prev;
+  runs[p].len = runs[p + r.len - 1].len = 0;
+  return r.len;
 }
+
+static void run_free(u32 p, u32 n) {
+  u32 left = runs[p - 1].len;
+  if (left) {
+    p -= left;
+    n += run_cut(p);
+  }
+  if (runs[p + n].len) n += run_cut(p + n);
+  u32* b = bins + (31 - clz(n));
+  runs[p] = (Run){n, 0, *b};
+  runs[p + n - 1].len = n;
+  runs[*b].prev = p;
+  *b = p;
+}
+#endif
 
 INLINE void bank_push(DEV u64* H, u32 c, u64 head) {
   DEV Bank* b = bank_at(H, c);
   LOCK(bank_lock);
-  H[b->off + a32_add(&b->wr, 1)] = head;
-  if (!DEVICE) {
-    b->rd = b->top = b->wr;
-  }
+  H[b->off + (DEVICE ? a32_add(&b->wr, 1) : b->wr++)] = head;
+  if (!DEVICE) b->rd = b->top = b->wr;
   UNLOCK(bank_lock);
 }
 
 // Heap
 // ====
 
-// Lanes keep a free chain and word count per class. Host chains reaching
-// KEEP_WORDS replace COLD and bank old COLD; blocks >= CAP_WORDS >=
-// KEEP_WORDS go straight to the bank. A miss takes COLD, the bank or fresh
-// memory. Devices bank at dev_cut.
+// At KEEP_WORDS a host chain replaces COLD and banks the old one.
+// Runs and blocks >= CAP_WORDS bypass COLD. Devices bank at dev_cut.
 
 #define ALC_AT(e, i)   (e).alc[(i) * LANE_STEP]
 #define ALC_LEN(e, c)  ALC_AT(e, NCLS_ALL + (c))
@@ -3737,59 +3711,80 @@ INLINE u32 cls_fit(u32 words) {
   return words > 1 ? 32 - clz(words - 1) : 0;
 }
 
-OUTLINE void heap_hand(Env e, u32 cls) {
-  bool large = (1ull << cls) >= CAP_WORDS;
-  u64 cold = large ? ALC_AT(e, cls) : ALC_COLD(e, cls);
-  if (cold) {
-    bank_push(e.mem, cls, cold);
+#if !DEVICE
+OUTLINE void heap_hand(Env e, u32 c) {
+  u64 head = ALC_AT(e, c);
+  ALC_AT(e, c) = ALC_LEN(e, c) = 0;
+  if (!io_gpu && c >= RUN_CLASS) {
+    LOCK(bank_lock);
+    run_free((head - HEAP_OFF) / PAGE_LEN, 1u << (c - PAGE_BITS));
+    UNLOCK(bank_lock);
+    return;
   }
-  ALC_COLD(e, cls) = large ? 0 : ALC_AT(e, cls);
-  ALC_AT(e, cls)   = ALC_LEN(e, cls) = 0;
+  if ((1u << c) < CAP_WORDS) {
+    u64 old = ALC_COLD(e, c);
+    ALC_COLD(e, c) = head;
+    head = old;
+  }
+  if (head) bank_push(e.mem, c, head);
 }
+#endif
 
-OUTLINE u64 heap_alloc_miss(Env e, u32 cls) {
+OUTLINE u64 heap_alloc_miss(Env e, u32 c) {
   DEV u64* H = e.mem;
-  u64  got = 0;
-  if (!DEVICE) {
-    got = ALC_COLD(e, cls);
-    ALC_COLD(e, cls) = 0;
+  u32 n = KEEP(c);
+  DEV Bank* b = bank_at(H, c);
+#if DEVICE
+  u32 t = a32_sub(&b->rd, 1);
+  u64 got = (int)t > 0 ? H[b->off + t - 1] : 0;
+  if (!got) a32_add(&b->rd, 1);
+#else
+  u64 got = ALC_COLD(e, c);
+  if (got) ALC_COLD(e, c) = 0;
+  else {
+    LOCK(bank_lock);
+    if (b->rd) {
+      got = H[b->off + --b->rd];
+      b->wr = b->top = b->rd;
+      UNLOCK(bank_lock);
+    }
   }
+#endif
   if (!got) {
-    got = bank_pop(H, cls);
-  }
-  u32 n = got ? KEEP(cls) : cls < NCLS ? QUANTUM >> cls : 1;
-  if (!got) {
-    u32 pages = (n << cls) >> PAGE_BITS;
-    u32 p     = a32_add(a32_at(H, H_BUMP), pages);
-    if ((u64)p + pages > a32_load_acq(a32_at(H, H_CAP))
-      && !corpus_grow(H, (u64)p + pages)) {
+    n = c < NCLS ? QUANTUM >> c : 1;
+    u32 pages = (n << c) >> PAGE_BITS;
+#if DEVICE
+    u32 p = a32_add(a32_at(H, H_BUMP), pages);
+    if ((u64)p + pages > a32_load_acq(a32_at(H, H_CAP))) {
+      *e.stop = 1;
       err_post(H, ERR_HEAP);
       return HEAP_OFF;
     }
-    got = HEAP_OFF + ((u64)p << PAGE_BITS);
-    for (u32 i = 1; i <= n; i += 1) {
-      H[got + ((u64)(i - 1) << cls)] = i < n ? got + ((u64)i << cls) : 0;
-    }
+#else
+    u32 p = corpus_take(H, pages, !io_gpu && c >= RUN_CLASS);
+    UNLOCK(bank_lock);
+#endif
+    got = HEAP_OFF + p * PAGE_LEN;
+    if (n == 1) return got;
+    u64 step = 1u << c, end = got + QUANTUM - step;
+    for (u64 i = got; i < end; i += step) H[i] = i + step;
+    H[end] = 0;
   }
-  ALC_AT(e, cls)  = H[got];
-  ALC_LEN(e, cls) = (u64)(n - 1) << cls;
+  ALC_AT(e, c) = H[got];
+  ALC_LEN(e, c) = (u64)(n - 1) << c;
   return got;
 }
 
 INLINE u64 heap_alloc(Env e, u32 cls) {
   u64 h = ALC_AT(e, cls);
-  if (h) {
-    ALC_AT(e, cls)   = e.mem[h];
-    ALC_LEN(e, cls) -= 1ull << cls;
-    return h;
-  }
-  return heap_alloc_miss(e, cls);
+  if (!h) return heap_alloc_miss(e, cls);
+  ALC_AT(e, cls) = e.mem[h];
+  ALC_LEN(e, cls) -= 1ull << cls;
+  return h;
 }
 
 INLINE void heap_free(Env e, u32 cls, u64 loc) {
-  if (err_peek(e.mem)) {
-    return;
-  }
+  if (err_peek(e.mem)) return;
 #ifdef BEND_POISON
   for (u64 i = 1; i < 1ull << cls; i += 1) {
     e.mem[loc + i] = RFC_BIT | TAG_CTR << 56 | LOC_MASK;
@@ -3798,15 +3793,13 @@ INLINE void heap_free(Env e, u32 cls, u64 loc) {
   e.mem[loc]       = ALC_AT(e, cls);
   ALC_AT(e, cls)   = loc;
   ALC_LEN(e, cls) += 1ull << cls;
-  if (!DEVICE && ALC_LEN(e, cls) >= KEEP_WORDS) {
-    heap_hand(e, cls);
-  }
+#if !DEVICE
+  if (cls >= RUN_CLASS || ALC_LEN(e, cls) >= KEEP_WORDS) heap_hand(e, cls);
+#endif
 }
 
 INLINE void spare_free(Env e, u32 cls, u64 loc) {
-  if (loc >= HEAP_OFF) {
-    heap_free(e, cls, loc);
-  }
+  if (loc >= HEAP_OFF) heap_free(e, cls, loc);
 }
 
 // Term
@@ -3820,32 +3813,20 @@ INLINE void spare_free(Env e, u32 cls, u64 loc) {
 #define term_clo(fid, loc) term_make(TAG_CLO, fid, loc)
 #define term_tsk(fid, loc) term_make(TAG_TSK, fid, loc)
 
-INLINE Term term_blk(bool arr, u32 cls, u64 loc) {
-  return term_make(arr ? TAG_ARR : TAG_BUF, cls, loc);
-}
+#define term_blk(arr, cls, loc) term_make((arr) ? TAG_ARR : TAG_BUF, cls, loc)
 
-INLINE u64 term_tag(Term t) {
-  return (t >> 56) & 0x7f;
-}
-
-INLINE bool term_rfc(Term t) {
-  return (t & RFC_BIT) != 0;
-}
-
-INLINE u32 term_aux(Term t) {
-  return (t >> 40) & 0xFFFF;
-}
-
-INLINE u64 term_loc(Term t) {
-  return t & LOC_MASK;
-}
+#define term_tag(t) (((Term)(t) >> 56) & 127)
+#define term_rfc(t) (((t) & RFC_BIT) != 0)
+#define term_aux(t) ((u32)(u16)((Term)(t) >> 40))
+#define term_loc(t) ((t) & LOC_MASK)
 
 INLINE bool term_triv(Term t) {
   return term_tag(t) <= TAG_PAK || t == TERM_HOLE || term_loc(t) < HEAP_OFF;
 }
 
 OUTLINE Term rfc_wrap(Env e, Term t, u32 cnt) {
-  if (term_tag(t) == TAG_CLO || term_tag(t) == TAG_TSK) {
+  u64 tag = term_tag(t);
+  if (tag == TAG_CLO || tag == TAG_TSK) {
     err_post(e.mem, ERR_RFCS);
     return t;
   }
@@ -3862,9 +3843,7 @@ INLINE Term rfc_seal(Env e, Term t) {
 
 INLINE void rfc_bump(Env e, u64 r, u32 k) {
   u32 c = a32_add(a32_at(e.mem, r), k);
-  if ((c & RFC_CNT) >= RFC_CNT - k) {
-    err_post(e.mem, ERR_CNTS);
-  }
+  if ((c & RFC_CNT) >= RFC_CNT - k) err_post(e.mem, ERR_CNTS);
 }
 
 INLINE Term term_keep(Env e, Term t, u32 k) {
@@ -3872,10 +3851,7 @@ INLINE Term term_keep(Env e, Term t, u32 k) {
     rfc_bump(e, term_loc(t), k);
     return t;
   }
-  if (term_triv(t)) {
-    return t;
-  }
-  return rfc_wrap(e, t, 1 + k);
+  return term_triv(t) ? t : rfc_wrap(e, t, 1 + k);
 }
 
 // A redirect cell holds its target's loc over a 24-bit count, which only
@@ -3903,12 +3879,10 @@ INLINE u64 map_bit(Env e, Term key, u64 pos) {
 
 #define blk_loc(H, a) (BLK_SHR ? term_peek(H, a) : term_loc(a))
 
-INLINE u32 blk_cls(Term t) {
-  return term_aux(t) & 31;
-}
+#define blk_cls(t) (term_aux(t) & 31)
 
 INLINE u32 blk_wcls(bool arr, u32 c) {
-  return arr ? c : c == 0 ? 0 : c - 1;
+  return c - (!arr && c);
 }
 
 INLINE u32 blk_span(Term t) {
@@ -3919,9 +3893,8 @@ INLINE u32 blk_span(Term t) {
 // over 255 goes in its trivial last cell.
 FAR void term_drop(Env e, Term t) {
   DEV u64* H = e.mem;
-  u64  cur = 0;
-  Term c0  = 0;
-  u32  step = 0;
+  Term cur = 0, c0 = 0;
+  u32 step = 0;
   for (;;) {
     if (!term_triv(t) && term_rfc(t)) {
       u64      r = term_loc(t);
@@ -3935,12 +3908,11 @@ FAR void term_drop(Env e, Term t) {
       }
     }
     if (!term_triv(t)) {
-      u64 tag = term_tag(t);
+      u64 tag = term_tag(t), loc = term_loc(t);
       if (tag == TAG_BUF) {
-        heap_free(e, blk_span(t), term_loc(t));
+        heap_free(e, blk_span(t), loc);
       } else {
         u32 aux = term_aux(t);
-        u64 loc = term_loc(t);
         u32 n = tag == TAG_ARR ? 0 : tag == TAG_CTR ? cid_arity(aux)
           : fid_arity(aux) - (tag == TAG_CLO),
           cls = tag == TAG_ARR ? 64 | blk_cls(t)
@@ -3956,26 +3928,19 @@ FAR void term_drop(Env e, Term t) {
         }
         while (m && term_triv(H[loc + m - 1])) --m;
         if (m < 256) {
-          n   = m;
+          n = m;
           cls &= 63;
-        } else if (m < w) {
-          H[loc + w - 1] = m;
-        }
+        } else if (m < w) H[loc + w - 1] = m;
         c0 = m ? H[loc] : 0;
         H[loc] = cur;
-        cur = loc | ((u64)n << 48) | ((u64)cls << 56);
+        cur = term_make(cls, n << 8, loc);
       }
     }
     for (;;) {
-      if (err_spun(e, &step) || cur == 0) {
-        return;
-      }
-      u64  loc = cur & LOC_MASK;
-      u32  i   = (u8)(cur >> 40);
-      u32  n   = (u8)(cur >> 48);
-      u32  cls = (u32)(cur >> 56);
+      if (err_spun(e, &step) || !cur) return;
+      u64 loc = term_loc(cur);
+      u32 i = (u8)(cur >> 40), j = i, n = (u8)(cur >> 48), cls = cur >> 56;
       bool arr = cls > 63;
-      u32  j   = i;
       if (arr) {
         cls &= 63;
         n   = 1u << cls;
@@ -3988,12 +3953,8 @@ FAR void term_drop(Env e, Term t) {
         cur = H[loc];
         heap_free(e, cls, loc);
       } else {
-        if (arr && j) {
-          H[loc + 1] = (u64)n << 32 | (j + 1);
-        }
-        if (!arr || i < 2) {
-          cur += 1ull << 40;
-        }
+        if (arr && j) H[loc + 1] = (u64)n << 32 | (j + 1);
+        if (!arr || i < 2) cur += 1ull << 40;
       }
       if (!term_triv(c)) {
         t = c;
@@ -4004,9 +3965,7 @@ FAR void term_drop(Env e, Term t) {
 }
 
 INLINE void term_sink(Env e, Term t) {
-  if (!term_triv(t)) {
-    term_drop(e, t);
-  }
+  if (!term_triv(t)) term_drop(e, t);
 }
 
 // Inlined, M1 Metal runs wrong (#1954).
@@ -4017,13 +3976,10 @@ FAR u64 span_fade(Env e, Term t, u64 src, u32 n) {
     heap_free(e, 0, term_loc(t));
     return src;
   }
-  for (u32 j = 0; j < n; j += 1) {
+  for (u32 j = 0; j < n; ++j) {
     Term f = e.mem[src + j];
-    if (term_rfc(f)) {
-      rfc_bump(e, term_loc(f), 1);
-    } else if (!term_triv(f)) {
-      err_post(e.mem, ERR_RFCS);
-    }
+    if (term_rfc(f)) rfc_bump(e, term_loc(f), 1);
+    else if (!term_triv(f)) err_post(e.mem, ERR_RFCS);
   }
   term_drop(e, t);
   return 0;
@@ -4040,7 +3996,7 @@ INLINE u64 ctr_take(Env e, Term t, u32 n, THR Term* out) {
 INLINE Term term_word(Env e, Term w) {
   u32 x = 0;
   Term t = w;
-  for (u32 i = 0; i < 32 && term_aux(t) == CID(WCon); i += 1) {
+  for (u32 i = 0; i < 32 && term_aux(t) == CID(WCon); ++i) {
     u64 l = term_peek(e.mem, t);
     x |= (u32)(e.mem[l] & 1) << i;
     t = e.mem[l + 1];
@@ -4052,55 +4008,32 @@ INLINE Term term_word(Env e, Term w) {
 // Blk
 // ===
 
-// A block owns one allocation in its class (an ARR 2^c Terms, a BUF 2^c
-// u32). Matching ANode is blk_half twice (the high call frees the source).
+// ARR owns 2^c Terms, BUF 2^c u32.
 
 #define BLK_ALLOC(n, w) \
   u64 n = heap_alloc(e, w); \
-  if (err_seen(e.mem)) { \
-    return term_blk(0, 0, n); \
-  }
+  if (err_seen(e.mem)) return term_blk(0, 0, n);
 
 INLINE DEV u32a* blk_ptr(DEV u64* H, u64 loc, u32 i) {
   return (DEV u32a*)(H + loc) + i;
 }
 
-INLINE Term blk_read(DEV u64* H, bool arr, u64 loc, u32 i) {
-  if (arr) {
-    return H[loc + i];
-  }
-  return (u64)*blk_ptr(H, loc, i);
+INLINE u32 blk_at(Term a, u32 i, u32 lgs) {
+  return (i & ((1u << (blk_cls(a) - lgs)) - 1)) << lgs;
 }
 
-INLINE void blk_write(DEV u64* H, bool arr, u64 loc, u32 i, Term v) {
-  if (arr) {
-    H[loc + i] = v;
-  } else {
-    *blk_ptr(H, loc, i) = (u32)v;
-  }
-}
-
-INLINE u32 blk_at(Term a, u64 i, u32 lgs) {
-  return ((u32)i & (u32)((1ull << (blk_cls(a) - lgs)) - 1)) << lgs;
-}
-
-INLINE Term blk_keep(Env e, u64 at) {
-  Term w = e.mem[at];
-  Term v = term_keep(e, w, 1);
-  if (v != w) {
-    e.mem[at] = v;
-  }
+INLINE Term blk_keep(Env e, DEV Term* p, u32 n) {
+  Term w = *p, v = n ? term_keep(e, w, n) : w;
+  if (v != w) *p = v;
   return v;
 }
 
 INLINE void blk_fill(Env e, u64 dst, u64 src, u64 n, bool keep) {
   COPY(e.mem + dst, e.mem + src, n);
-  for (u64 j = 0, k; keep && j != n; j += k) {
-    Term w = e.mem[dst + j];
-    for (k = 1; j + k != n && e.mem[dst + j + k] == w; k += 1) {}
-    if ((e.mem[dst + j] = term_keep(e, w, k)) != w) {
-      e.mem[src + j] = e.mem[dst + j];
-    }
+  for (u64 j = 0, k; keep && j < n; j += k) {
+    DEV Term* p = e.mem + src + j;
+    for (k = 1; j + k < n && p[k] == *p; ++k) {}
+    e.mem[dst + j] = blk_keep(e, p, k);
   }
 }
 
@@ -4108,79 +4041,65 @@ INLINE void blk_free(Env e, Term t) {
   blk_shr(t) ? term_drop(e, t) : heap_free(e, blk_span(t), term_loc(t));
 }
 
-OUTLINE Term blk_copy(Env e, Term a) {
+// Clone (-1) or match (low then high; high consumes the source).
+INLINE Term blk_copy(Env e, Term a, int hi) {
   bool arr = term_tag(a) == TAG_ARR;
-  u32 cls = blk_span(a);
+  u32 c = blk_cls(a) - (hi >= 0);
+  if (c >= NCLS_ALL) {
+    err_post(e.mem, ERR_TAGS);
+    return a;
+  }
+  u32 cls = blk_wcls(arr, c);
+  u64 src = blk_loc(e.mem, a), n = 1ull << cls;
   BLK_ALLOC(dst, cls)
-  blk_fill(e, dst, blk_loc(e.mem, a), 1ull << cls, arr);
-  return term_blk(arr, blk_cls(a), dst);
+  if (!arr && !c && hi >= 0) {
+    e.mem[dst] = *blk_ptr(e.mem, src, hi);
+  } else {
+    blk_fill(e, dst, src + (hi > 0 ? n : 0), n, arr && (hi < 0 || blk_shr(a)));
+  }
+  if (hi > 0) blk_free(e, a);
+  return term_blk(arr, c, dst);
 }
 
 INLINE Term blk_node(Env e, Term l, Term r) {
   DEV u64* H = e.mem;
   bool arr = term_tag(l) == TAG_ARR;
   u32 c = blk_cls(l);
-  if (c != blk_cls(r) || c + 1 >= NCLS_ALL) {
+  if (c != blk_cls(r) || c == 31) {
     err_post(H, ERR_TAGS);
     return l;
   }
-  u64 pl = blk_loc(H, l);
-  u64 pr = blk_loc(H, r);
   BLK_ALLOC(n, arr ? c + 1 : c)
-  if (!arr && c == 0) {
-    H[n] = (u64)*blk_ptr(H, pl, 0) | ((u64)*blk_ptr(H, pr, 0) << 32);
-  } else {
-    u64 cw = 1ull << blk_span(l);
-    blk_fill(e, n, pl, cw, arr && blk_shr(l));
-    blk_fill(e, n + cw, pr, cw, arr && blk_shr(r));
+  u64 cw = 1ull << blk_span(l);
+  for (u32 i = 0; i < 2; ++i) {
+    Term a = i ? r : l;
+    u64 src = blk_loc(H, a);
+    if (!arr && !c) *blk_ptr(H, n, i) = *blk_ptr(H, src, 0);
+    else blk_fill(e, n + i * cw, src, cw, arr && blk_shr(a));
+    blk_free(e, a);
   }
-  blk_free(e, l);
-  blk_free(e, r);
   return term_blk(arr, c + 1, n);
 }
 
-INLINE Term blk_half(Env e, Term a, u32 hi) {
-  DEV u64* H = e.mem;
-  bool arr = term_tag(a) == TAG_ARR;
-  u32 c = blk_cls(a);
-  if (c == 0) {
-    err_post(H, ERR_TAGS);
-    return a;
-  }
-  c -= 1;
-  u32 cw = blk_wcls(arr, c);
-  u64 src = blk_loc(H, a);
-  BLK_ALLOC(n, cw)
-  if (!arr && c == 0) {
-    H[n] = (u64)*blk_ptr(H, src, hi);
-  } else {
-    blk_fill(e, n, src + ((u64)hi << cw), 1ull << cw, arr && blk_shr(a));
-  }
-  if (hi) {
-    blk_free(e, a);
-  }
-  return term_blk(arr, c, n);
-}
-
-INLINE Term blk_new(Env e, bool arr, u64 d, u32 lgs, u32 n, THR Term* v) {
+INLINE Term blk_new(Env e, bool arr, u64 d, u32 lgs, THR Term* v) {
   DEV u64* H = e.mem;
   if (d > 31 - lgs) {
     err_post(H, ERR_ARRS);
     d = 0;
   }
-  u32 c = (u32)d + lgs;
+  u32 c = (u32)d + lgs, n = 1u << lgs;
   BLK_ALLOC(l, blk_wcls(arr, c))
-  for (u32 j = 0; arr && d > 0 && j < n; j += 1) {
+  for (u32 j = 0; arr && d && j < n; ++j) {
     if (d >= 24 && !term_triv(v[j])) {
       err_post(H, ERR_CNTS);
-      n = 0;
+      v[j] = 0;
     }
     v[j] = term_keep(e, v[j], (1u << d) - 1);
   }
-  for (u32 i = 0; i != 1u << c; i += 1u << lgs) {
-    for (u32 j = 0; j != 1u << lgs; j += 1) {
-      blk_write(H, arr, l, i + j, j < n ? v[j] : 0);
-    }
+  for (u32 i = 0; i < 1u << c; ++i) {
+    Term w = v[i & (n - 1)];
+    if (arr) H[l + i] = w;
+    else *blk_ptr(H, l, i) = (u32)w;
   }
   return term_blk(arr, c, l);
 }
@@ -4485,41 +4404,32 @@ INLINE u32 monk_step(Env e, DEV Term* stk, u32 rg, u32 put0, u32 base, u32 strid
 #if DEVICE
 
 INLINE void dev_cut(Env e) {
-  if (err_seen(e.mem)) {
-    return;
-  }
-  for (u32 c = 0; c < NCLS_ALL; c += 1) {
+  if (err_seen(e.mem)) return;
+  for (u32 c = 0; c < NCLS_ALL; ++c) {
     u64 gen = (u64)KEEP(c) << c;
     while (ALC_LEN(e, c) >= gen) {
-      u64 head = ALC_AT(e, c);
-      u64 tail = head;
-      for (u32 i = 1; i < KEEP(c); i += 1) {
-        tail = e.mem[tail];
-      }
-      ALC_AT(e, c)    = e.mem[tail];
-      ALC_LEN(e, c)  -= gen;
-      e.mem[tail]     = 0;
+      u64 head = ALC_AT(e, c), tail = head;
+      for (u32 i = 1; i < KEEP(c); ++i) tail = e.mem[tail];
+      ALC_AT(e, c) = e.mem[tail];
+      ALC_LEN(e, c) -= gen;
+      e.mem[tail] = 0;
       bank_push(e.mem, c, head);
     }
   }
 }
 
 INLINE void bank_pack(DEV u64* H, u32 lane) {
-  for (u32 c = 0; c < NCLS_ALL; c += 1) {
-    DEV Bank* b  = bank_at(H, c);
-    u32       rd = b->rd;
-    u32       n  = b->wr - b->top;
+  for (u32 c = 0; c < NCLS_ALL; ++c) {
+    DEV Bank* b = bank_at(H, c);
+    u32 rd = b->rd, n = b->wr - b->top;
     for (u32 i = 0; i < n; i += CUBE_T) {
-      Term v = i + lane < n ? H[b->off + b->top + i + lane] : 0;
+      u32 j = i + lane;
+      Term v = j < n ? H[b->off + b->top + j] : 0;
       BAR();
-      if (i + lane < n) {
-        H[b->off + rd + i + lane] = v;
-      }
+      if (j < n) H[b->off + rd + j] = v;
     }
     BAR();
-    if (lane == 0) {
-      b->rd = b->wr = b->top = rd + n;
-    }
+    if (!lane) b->rd = b->wr = b->top = rd + n;
   }
 }
 
@@ -5235,51 +5145,79 @@ static u64 corpus_size;
 
 static bool corpus_at(void* at, u64 size) {
   void* p = pool_try(at, size);
-  if (p != MAP_FAILED && p != at) {
-    munmap(p, size);
-  }
+  if (p != MAP_FAILED && p != at) munmap(p, size);
   return p == at;
 }
 
 static void* corpus_map(u64 size) {
   for (u64 hint = 1ull << 45; hint > size; hint /= 2) {
-    if (corpus_at((void*)hint, size)) {
-      return (void*)hint;
-    }
+    if (corpus_at((void*)hint, size)) return (void*)hint;
   }
   return pool_mmap(size);
 }
 
-static void corpus_lay(u64* H, u64 size) {
+static u32 corpus_lay(u64* H, u64 size) {
   u64 span = size / 8;
   u64 cap  = span > HEAP_OFF ? (span - HEAP_OFF) / (PAGE_LEN + 10) : 0;
   if (cap <= CUBE) {
     err_fail("the GPU span is under the rings, stacks and a page per lane");
   }
   cap = cap < ~0u ? cap : ~0u - 1;
-  u64 at = HEAP_OFF + (cap << PAGE_BITS);
-  for (u32 c = 0; c < NCLS_ALL; c += 1) {
+  u64 at = HEAP_OFF + cap * PAGE_LEN;
+  for (u32 c = 0; c < NCLS_ALL; ++c) {
     Bank* b = bank_at(H, c);
     memcpy(H + at, H + b->off, b->wr * sizeof(u64));
     b->off  = at;
-    at     += 2 * (cap >> ((c < NCLS ? NCLS : c) - PAGE_BITS));
+    at += io_gpu ? 2 * (cap >> ((c < NCLS ? NCLS : c) - PAGE_BITS))
+      : cap / (CAP_WORDS / PAGE_LEN);
+  }
+  if (!io_gpu) {
+    Run* next = (Run*)(H + at);
+    for (u32 i = 0; i < 32; ++i) {
+      for (u32 p = bins[i]; p; p = runs[p].next) {
+        next[p] = runs[p];
+        next[p + runs[p].len - 1].len = runs[p].len;
+      }
+    }
+    runs = next;
   }
   corpus_size = size;
-  a32_store_rel(a32_at(H, H_CAP), (u32)cap);
+  a32_store_rel(a32_at(H, H_CAP), cap);
+  return cap;
 }
 
-static bool corpus_grow(u64* H, u64 need) {
-  bool ok = true;
-  LOCK(bank_lock);
-  while (ok && need > a32_load(a32_at(H, H_CAP))) {
-    u64 more = corpus_size;
-    ok = !io_gpu && more < 1ull << 43 && corpus_at((char*)H + more, more);
-    if (ok) {
-      corpus_lay(H, more * 2);
+// H_BUMP counts claimed pages at both ends. A grow banks the remaining
+// gap and starts the two cursors over in the new half.
+static u32 corpus_take(u64* H, u32 n, bool large) {
+  u32 b = a32_load(a32_at(H, H_BUMP)), cap = a32_load(a32_at(H, H_CAP));
+  if (large) {
+    for (u32 i = 31 - clz(n); i < 32; ++i) {
+      u32 p = bins[i];
+      if (p) {
+        u32 left = run_cut(p) - n;
+        if (left) run_free(p + n, left);
+        return p;
+      }
     }
+    u32 p = low + (cap - b);
+    if (runs[p].len && n - runs[p].len <= cap - b) n -= run_cut(p);
   }
-  UNLOCK(bank_lock);
-  return ok;
+  while (n > cap - b) {
+    u64 more = corpus_size;
+    if (io_gpu || more >= 1ull << 43 || !corpus_at((char*)H + more, more)) {
+      err_post(H, ERR_HEAP);
+    }
+    if (b != low) {
+      if (b < cap) run_free(low, cap - b);
+      low = b = cap;
+    }
+    cap = corpus_lay(H, more * 2);
+  }
+  a32_store(a32_at(H, H_BUMP), b + n);
+  if (io_gpu) return b;
+  if (large) return low + (cap - b - n);
+  low += n;
+  return low - n;
 }
 
 static u64* corpus_setup(bool gpu, long threads, u64 bytes) {
@@ -5287,14 +5225,11 @@ static u64* corpus_setup(bool gpu, long threads, u64 bytes) {
   KEEP_WORDS = gpu ? CHUNK : CAP_WORDS;
   u64 size   = (!gpu ? 1ull << 33 : bytes != 0 ? bytes : gpu_span())
     & ~16383ull;
-  CORPUS     = gpu ? gpu_map(size) : corpus_map(size);
-  u64* H     = CORPUS;
+  u64* H = CORPUS = gpu ? gpu_map(size) : corpus_map(size);
   corpus_lay(H, size);
   memcpy(H + STAT_OFF, STAT_IMG, STAT_LEN * sizeof(u64));
   a32_store(a32_at(H, H_BUMP), 1);
-  if (gpu) {
-    gpu_load(size);
-  }
+  if (gpu) gpu_load(size);
   pool_size = threads < 1 ? 1 : threads < CUBE_T ? threads : CUBE_T;
   return H;
 }

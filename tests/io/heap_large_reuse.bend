@@ -1,4 +1,6 @@
 # A large free must be available to another lane without growing the heap.
+# On CPU heaps, change shape between one large array and many smaller ones
+# while keeping small objects alive throughout.
 import Base
 
 def Heap.check() -> IO(Unit):
