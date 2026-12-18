@@ -346,6 +346,7 @@ export type Frame =
   | { $: "VAR"; l: Extract<HTerm, { $: "Var" }>; a?: Extract<HTerm, { $: "Ann" }> }                              // a share cell being filled
   | { $: "MNA"; b: HTerm; s?: Span }                                                                             // _ <&> b
   | { $: "MNB"; a: HTerm; s?: Span }                                                                             // a <&> _
+  | { $: "UNF"; k: string }                                                                                      // a def unfolding still on the stack
 
 // Infer
 export type Infer = { tm: LTerm; ty: HTerm; us: Uses; x?: number };
@@ -706,7 +707,27 @@ export function term_strip<X>(tm: TermOf<X>): TermOf<X> {
   return t;
 }
 
+// Halt
+// ====
+// LOOP_BOUND is the halting oracle's window. a reduction that returns to a
+// term, or to a def call, already on its stack loops: the checker stops
+// and reports it, and the loop is not a proof. a run that never repeats
+// is reduced as usual, so a long finite proof still checks. past the
+// window, new states are not recorded.
+
+const LOOP_BOUND = 64;
+
+const LOOP_SEEN = new Set<LTerm>();
+
 export function term_higher(tm: LTerm, env: Env = null): HTerm {
+  if (LOOP_SEEN.has(tm)) {
+    throw Err(book_nil(), ctx_nil(), "a term that halts", "an infinite loop", tm.s);
+  }
+  const mark = LOOP_SEEN.size < LOOP_BOUND;
+  if (mark) {
+    LOOP_SEEN.add(tm);
+  }
+  try {
   switch (tm.$) {
     case "Var": {
       if (tm.i < 0) {
@@ -794,6 +815,11 @@ export function term_higher(tm: LTerm, env: Env = null): HTerm {
     }
     default: {
       return tm;
+    }
+  }
+  } finally {
+    if (mark) {
+      LOOP_SEEN.delete(tm);
     }
   }
 }
@@ -2900,8 +2926,19 @@ export function body_flatten(b: Body, vars: PVar[], fr: () => number): LTerm {
 
 export function term_wnf(book: Book, term: HTerm): HTerm {
   const frs: Frame[] = [];
+  const live = new Set<string>();
+  const ids = new WeakMap<object, number>();
+  let idn = 0;
   let tm: HTerm = term;
   let lhs: { t: () => HTerm; n: number } | null = null;
+  // an unfold marker sits under the call's own arguments. a returned
+  // lambda has to see the frames under the marker, and the call is then
+  // done: the marker is not an argument.
+  const drop_unf = (): void => {
+    while (frs.length > 0 && frs[frs.length - 1].$ === "UNF") {
+      live.delete((frs.pop() as Extract<Frame, { $: "UNF" }>).k);
+    }
+  };
   main: while (true) {
     focus: switch (tm.$) {
       case "Var": {
@@ -2937,6 +2974,7 @@ export function term_wnf(book: Book, term: HTerm): HTerm {
         continue main;
       }
       case "Lam": {
+        drop_unf();
         if (frs.length === 0 || frs[frs.length - 1].$ !== "APP") {
           break focus;
         } else {
@@ -2953,6 +2991,7 @@ export function term_wnf(book: Book, term: HTerm): HTerm {
         }
       }
       case "Mat": {
+        drop_unf();
         if (frs.length === 0 || frs[frs.length - 1].$ !== "APP") {
           break focus;
         } else {
@@ -2964,6 +3003,7 @@ export function term_wnf(book: Book, term: HTerm): HTerm {
         }
       }
       case "Efq": {
+        drop_unf();
         if (lhs !== null && lhs.n > 0 && frs.length > 0 && frs[frs.length - 1].$ === "APP") {
           tm = lhs.t();
         }
@@ -2994,6 +3034,28 @@ export function term_wnf(book: Book, term: HTerm): HTerm {
         }
         if (run < tld.n || tld.v === null) {
           break focus;
+        }
+        let key = tm.k;
+        for (let j = 0; j < run; j++) {
+          const fr = frs[frs.length - 1 - j];
+          if (fr.$ !== "APP") {
+            break;
+          }
+          let n = ids.get(fr.x);
+          if (n === undefined) {
+            n = idn;
+            idn += 1;
+            ids.set(fr.x, n);
+          }
+          key += "\0" + String(n);
+        }
+        // the same def call is already unfolding: this run has looped
+        if (live.has(key)) {
+          throw Err(book, ctx_nil(), "a term that halts", "an infinite loop", tm.s);
+        }
+        if (live.size < LOOP_BOUND) {
+          live.add(key);
+          frs.splice(frs.length - run, 0, { $: "UNF", k: key });
         }
         const rf: HTerm = tm;
         lhs = { t: () => rf, n: tld.n };
@@ -3049,6 +3111,10 @@ export function term_wnf(book: Book, term: HTerm): HTerm {
             } else if (tm.$ !== "Qua" || (tm.q.$ === "Lone" && fr.a.$ !== "Qua")) {
               tm = Min(fr.a, tm, fr.s);
             }
+            continue back;
+          }
+          case "UNF": {
+            live.delete(fr.k);
             continue back;
           }
           case "MAT": {
