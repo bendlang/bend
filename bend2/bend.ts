@@ -2927,7 +2927,19 @@ export function term_wnf(book: Book, term: HTerm): HTerm {
       }
       case "Let": {
         const l = tm;
-        tm = l.f(l.v.map((v, j) => term_cell(v, l.k[j])));
+        const lv = l.v;
+        const lk = l.k;
+        const n = lv.length;
+        let cells: HTerm[];
+        if (n === 1) {
+          cells = [term_cell(lv[0], lk[0])];
+        } else {
+          cells = new Array(n);
+          for (let j = 0; j < n; j++) {
+            cells[j] = term_cell(lv[j], lk[j]);
+          }
+        }
+        tm = l.f(cells);
         continue main;
       }
       case "App": {
