@@ -3067,6 +3067,51 @@ def Array.map.seed(~T: Data, ~U: Data, ~f: T -> U, r: Array<T> & T) -> Array<U>:
 def Array.map(~T: Data, ~U: Data, ~f: T -> U, a: Array<T>) -> Array<U>:
   Array.map.seed(~T, ~U, ~f, Array.get(T, a, 0))
 
+def Array.row_products.add(
+  xs: Array<F32> & F32, ys: Array<F32> & F32, sum: F32
+) -> Array<F32> & Array<F32> & F32:
+  (a, x) = xs
+  (b, y) = ys
+  (a, (b, F32.add(sum, F32.mul(x, y))))
+
+def Array.row_products.dot(
+  left: Nat, +i: U32, +j: U32, state: Array<F32> & Array<F32> & F32
+) -> Array<F32> & Array<F32> & F32:
+  match left:
+    case 0n: state
+    case 1n+p:
+      (a, (b, sum)) = state
+      Array.row_products.dot(p, U32.inc(i), U32.inc(j),
+        Array.row_products.add(Array.get(F32, a, i), Array.get(F32, b, j), sum))
+
+def Array.row_products.put(
+  j: U32, row: Array<F32> & Array<F32> & F32, cell: Array<F32> & F32
+) -> Array<F32> & Array<F32> & Array<F32>:
+  (a, (b, sum)) = row
+  (acc, old) = cell
+  (a, (b, Array.set(F32, acc, j, F32.add(old, sum))))
+
+def Array.row_products.go(
+  rows: Nat, +j: U32, +from: U32, +k: Nat, +ld: U32,
+  state: Array<F32> & Array<F32> & Array<F32>
+) -> Array<F32> & Array<F32> & Array<F32>:
+  match rows:
+    case 0n: state
+    case 1n+p:
+      (a, (b, acc)) = state
+      row = Array.row_products.dot(k, from, U32.mul(j, ld), (a, (b, 0.0)))
+      Array.row_products.go(p, U32.inc(j), from, k, ld,
+        Array.row_products.put(j, row, Array.get(F32, acc, j)))
+
+# Add m row products to acc. Each row starts at +0.0, then adds the k
+# products a[from+i] * b[j*ld+i] in increasing i, rounding after each
+# multiply and each add. Indices wrap as in Array.get and Array.set.
+def Array.row_products(
+  a: Array<F32>, b: Array<F32>, +from: U32, +k: U32, +m: U32, +ld: U32,
+  acc: Array<F32>
+) -> Array<F32> & Array<F32> & Array<F32>:
+  Array.row_products.go(U32.to_nat(m), 0, from, U32.to_nat(k), ld, (a, (b, acc)))
+
 # Map
 # ---
 
