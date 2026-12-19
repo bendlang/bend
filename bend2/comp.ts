@@ -214,6 +214,10 @@ const OPERATIONS: Record<string, Intr> = Object.setPrototypeOf({
   "String.contains": { JS: "string_contains($0, $1)" },
   "String.eq": { JS: "($0 === $1)" },
   "String.length": { JS: "[...str_out($0)].length" },
+  "Debug.log": {
+    C:  "io_errs(e, $0);",
+    JS: "(globalThis.process ? io_errs($0) : console.log(str_out($0)), $1)",
+  },
   ...Object.fromEntries(Object.entries({
     new: "array_new($0, $1, $2)", set: `(${AT} = $2, $0)`,
     get: `tup_new($0, ${AT})`,
@@ -2129,6 +2133,11 @@ function emit_intr(sc: Scope, k: Name, m: Spine, ty: HTerm | null): Val {
   }
   if (C === null) {
     return arr_op(sc, k, lay_el(m.all[0]), args);
+  }
+  // the line is a statement: x keeps its own layout
+  if (k === "Debug.log") {
+    file_push(sc, tpl(C as string, val_own(val_to(sc, args[0], BOX))));
+    return args[1];
   }
   const lays = fun_of(k).lays;
   const as = args.map((v, i) => val_own(val_to(sc, v, lays[i]))[0])
@@ -4305,6 +4314,13 @@ static u32 root_take(DEV u64* H, THR Term* v) {
   a32_store(a32_at(H, H_ROOT_DONE), 0);
   return n;
 }
+
+// Debug.log's line: a device has no stream, and drops it.
+#if DEVICE
+#define io_errs term_drop
+#else
+OUTLINE void io_errs(Env e, Term s);
+#endif
 
 // Spins
 // =====
