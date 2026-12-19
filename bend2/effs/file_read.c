@@ -254,13 +254,15 @@ static void __attribute__((constructor)) file_read_bytes_use(void) {
 
 #endif
 
-#ifdef CID(File.read_at)
+#if defined(CID(File.read_at)) || defined(CID(File.read_packed_at))
 
-// The bytes at an offset, as file_read_bytes gives them; the position of
-// the file does not move.
 static void file_read_at_call(IoWork* w) {
   file_read_fill(w, 1);
 }
+
+#endif
+
+#ifdef CID(File.read_at)
 
 Term file_read_at_run(Env e, Term* f, IoWork* w) {
   w->made = (intptr_t)f[1];
@@ -269,6 +271,47 @@ Term file_read_at_run(Env e, Term* f, IoWork* w) {
 
 static void __attribute__((constructor)) file_read_at_use(void) {
   io_eff(CID(File.read_at), file_read_at_run);
+}
+
+#endif
+
+#ifdef CID(File.read_packed_at)
+
+static Term file_read_packed_pack(Env e, IoWork* w) {
+  if (w->code == 0) {
+    // The last word may contain bytes from a previous read.
+    memset(w->data + w->size, 0, -w->size & 3);
+#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+    u32a* p = (u32a*)w->data;
+    for (u64 i = 0; i < (w->size + 3) / 4; i++) {
+      p[i] = __builtin_bswap32(p[i]);
+    }
+#endif
+  }
+  return io_tup(e, io_hand(w->hand), io_tup(e, w->item, io_res(e, w, w->size)));
+}
+
+static Term file_read_packed_run(Env e, Term* f, IoWork* w) {
+  w->hand = (intptr_t)io_hand_v(f[0]);
+  w->made = (intptr_t)f[1];
+  w->word = (u32)f[2];
+  w->item = f[3];
+  if (w->word > (4ull << blk_cls(w->item))) {
+    w->code = EINVAL;
+    return file_read_packed_pack(e, w);
+  }
+  if (w->word > INT32_MAX) {
+    w->word = INT32_MAX;
+  }
+  // The parked job owns the array until pack returns it. Unlike a list
+  // read, pread can fill the array's storage directly.
+  w->data = (char*)blk_ptr(e.mem, blk_loc(e.mem, w->item), 0);
+  io_sync();
+  return io_work(w, file_read_at_call, file_read_packed_pack);
+}
+
+static void __attribute__((constructor)) file_read_packed_use(void) {
+  io_eff(CID(File.read_packed_at), file_read_packed_run);
 }
 
 #endif

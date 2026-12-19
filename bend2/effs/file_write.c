@@ -75,18 +75,26 @@ static void __attribute__((constructor)) file_write_bytes_use(void) {
 
 #endif
 
-#ifdef CID(File.write_at)
+#if defined(CID(File.write_at)) || defined(CID(File.write_packed_at))
 
 static void file_write_at_call(IoWork* w) {
   file_write_fill(w, 1);
 }
 
+static bool file_appends(int fd) {
+  int flags = fcntl(fd, F_GETFL);
+  return flags >= 0 && (flags & O_APPEND);
+}
+
+#endif
+
+#ifdef CID(File.write_at)
+
 Term file_write_at_run(Env e, Term* f, IoWork* w) {
   w->hand = (intptr_t)io_hand_v(f[0]);
   w->made = (intptr_t)f[1];
   w->data = io_cbuf(e, f[2], &w->size, CID(Con));
-  int flags = fcntl((int)w->hand, F_GETFL);
-  w->code = w->data == NULL || (flags >= 0 && (flags & O_APPEND)) ? EINVAL : 0;
+  w->code = w->data == NULL || file_appends((int)w->hand) ? EINVAL : 0;
   if (w->code) {
     return file_write_pack(e, w);
   }
@@ -96,6 +104,44 @@ Term file_write_at_run(Env e, Term* f, IoWork* w) {
 
 static void __attribute__((constructor)) file_write_at_use(void) {
   io_eff(CID(File.write_at), file_write_at_run);
+}
+
+#endif
+
+#ifdef CID(File.write_packed_at)
+
+static Term file_write_packed_pack(Env e, IoWork* w) {
+#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+  free(w->data);
+#endif
+  return io_tup(e, io_hand(w->hand), io_tup(e, w->item, io_res(e, w, w->size)));
+}
+
+static Term file_write_packed_run(Env e, Term* f, IoWork* w) {
+  w->hand = (intptr_t)io_hand_v(f[0]);
+  w->made = (intptr_t)f[1];
+  w->size = f[2];
+  w->item = f[3];
+  if (w->size > (4ull << blk_cls(w->item)) || file_appends((int)w->hand)) {
+    w->data = NULL;
+    w->code = EINVAL;
+    return file_write_packed_pack(e, w);
+  }
+  u32a* p = blk_ptr(e.mem, blk_loc(e.mem, w->item), 0);
+#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+  w->data = io_mem(malloc(w->size + 1));
+  for (u64 i = 0; i < w->size; i++) {
+    w->data[i] = (char)(p[i / 4] >> (8 * (i % 4)));
+  }
+#else
+  w->data = (char*)p;
+#endif
+  io_sync();
+  return io_work(w, file_write_at_call, file_write_packed_pack);
+}
+
+static void __attribute__((constructor)) file_write_packed_use(void) {
+  io_eff(CID(File.write_packed_at), file_write_packed_run);
 }
 
 #endif
