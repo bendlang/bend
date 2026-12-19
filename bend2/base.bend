@@ -698,6 +698,16 @@ def Mic.close(mic: Mic) -> IO(Unit):
   import "./effs/mic.c"
   import "./effs/mic_close.js"
 
+# Debug
+# -----
+
+# Is x, and says text on the error stream as the call is reached: a line for
+# the program's author, from any def, with no IO. A call whose result nobody
+# uses is dead code and says nothing; inside a `!`, a device has no stream
+# and says nothing either. Lines of parallel calls come in no promised order.
+def Debug.log(-A: Type, text: String, x: A) -> A:
+  x
+
 # Equal
 # -----
 
