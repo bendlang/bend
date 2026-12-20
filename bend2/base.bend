@@ -3164,7 +3164,7 @@ def Map.diff(a, b, n):
 def Map.new(a, -V: Kind(a)) -> Map<a, V>:
   MTip{}
 
-# Map.upd.go, Map.ins.go, Map.has.go and Map.pop.go take the node they are
+# Map.upd.go, Map.ins.go and Map.pop.go take the node they are
 # in, whole, and the key's bit at it: the child they descend into is that
 # node's field, a node rebuilt
 def Map.ins.splice.bit(
@@ -3282,32 +3282,50 @@ def Map.has.leaf(a, -V: Kind(a), v: V, key: String, +k: String) ->
   Map<a, V> & Bool:
   (MLeaf{k, v}, String.eq(key, k))
 
-def Map.has.go(-a: Quant, -V: Kind(a), node: Map<a, V>, kb: String & Bool) ->
-  Map<a, V> & Bool:
-  match node kb:
-    case MNode{p, MTip{}, hi} Tuple{key, False{}}:
-      (MNode{p, MTip{}, hi}, False{})
-    case MNode{p, MLeaf{k, v}, hi} Tuple{key, False{}}:
-      Map.lo(a, V, Bool, p, hi, Map.has.leaf(a, V, v, key, k))
-    case MNode{p, MNode{+q, c, d}, hi} Tuple{key, False{}}:
-      Map.lo(a, V, Bool, p, hi, Map.has.go(a, V, MNode{q, c, d}, Map.bit(key, q)))
-    case MNode{p, lo, MTip{}} Tuple{key, True{}}:
-      (MNode{p, lo, MTip{}}, False{})
-    case MNode{p, lo, MLeaf{k, v}} Tuple{key, True{}}:
-      Map.hi(a, V, Bool, p, lo, Map.has.leaf(a, V, v, key, k))
-    case MNode{p, lo, MNode{+q, c, d}} Tuple{key, True{}}:
-      Map.hi(a, V, Bool, p, lo, Map.has.go(a, V, MNode{q, c, d}, Map.bit(key, q)))
-    case m _:
-      (m, False{})
+law Map.has.walk:
+  for -a: Quant
+  for -V: Kind(a)
+  for m: Map<a, V>
+  for key: String
+  Map<a, V> & Bool
 
-def Map.has(-a: Quant, -V: Kind(a), m: Map<a, V>, key: String) -> Map<a, V> & Bool:
+def Map.has.low(-a: Quant, -V: Kind(a), lo: Map<a, V>, kb: String & Bool) ->
+  Either<&1, &1, Map<a, V> & Bool, Map<a, V> & String>:
+  match kb:
+    case Tuple{key, False{}}:
+      Inl{Map.has.walk(a, V, lo, key)}
+    case Tuple{key, True{}}:
+      Inr{(lo, key)}
+
+def Map.has.high(
+  -a: Quant, -V: Kind(a), hi: Map<a, V>, p: Nat,
+  r: Either<&1, &1, Map<a, V> & Bool, Map<a, V> & String>
+) -> Map<a, V> & Bool:
+  match r:
+    case Inl{r}:
+      Map.lo(a, V, Bool, p, hi, r)
+    case Inr{Tuple{lo, key}}:
+      Map.hi(a, V, Bool, p, lo, Map.has.walk(a, V, hi, key))
+
+def Map.has.walk(a, V, m, key):
   match m:
     case MTip{}:
       (MTip{}, False{})
     case MLeaf{k, v}:
       Map.has.leaf(a, V, v, key, k)
     case MNode{+pos, lo, hi}:
-      Map.has.go(a, V, MNode{pos, lo, hi}, Map.bit(key, pos))
+      Map.has.high(a, V, hi, pos, Map.has.low(a, V, lo, Map.bit(key, pos)))
+
+def Map.has.go(-a: Quant, -V: Kind(a), node: Map<a, V>, kb: String & Bool) ->
+  Map<a, V> & Bool:
+  match node:
+    case MNode{p, lo, hi}:
+      Map.has.high(a, V, hi, p, Map.has.low(a, V, lo, kb))
+    case m:
+      (m, False{})
+
+def Map.has(-a: Quant, -V: Kind(a), m: Map<a, V>, key: String) -> Map<a, V> & Bool:
+  Map.has.walk(a, V, m, key)
 
 def Map.get.leaf.eq(-V: Data, d: V, +v: V, k: String, found: Bool) ->
   Map<&2, V> & V:
