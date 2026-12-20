@@ -40,6 +40,16 @@ def affine.has(r: Map<&1, (U32 -> U32)> & Bool) -> U32:
 def affine(m: Map<&1, (U32 -> U32)>) -> U32:
   affine.has(Map.has(&1, (U32 -> U32), m, "owned"))
 
+def has_lo_leaf(-hi: Map<&2, U32>) ->
+  {Map.has(&2, U32, MNode{31n, MLeaf{"a", 7}, hi}, "a") ==
+    (MNode{31n, MLeaf{"a", 7}, hi}, True{}) : Map<&2, U32> & Bool}:
+  {==}
+
+def has_hi_leaf(-lo: Map<&2, U32>) ->
+  {Map.has(&2, U32, MNode{31n, lo, MLeaf{"b", 7}}, "b") ==
+    (MNode{31n, lo, MLeaf{"b", 7}}, True{}) : Map<&2, U32> & Bool}:
+  {==}
+
 def has_mismatch(-t: String, -p: String) ->
   {Pair.snd(Map<&2, U32>, Bool, Map.has(&2, U32, MLeaf{SCon{'a', t}, 37}, SCon{'b', p})) == False{} : Bool}:
   {==}
