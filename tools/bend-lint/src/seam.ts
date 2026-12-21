@@ -106,7 +106,11 @@ export type Checked = {
 
 // A rule written in Bend, checked and compiled: what its id(), facts() and
 // main() give.
-type Compiled = { id: string; want: FactFilter | null; main: (args: string[]) => number };
+type Compiled = {
+  id: string;
+  want: FactFilter | null;
+  main: (args: string[], channel: unknown) => number | Promise<number>;
+};
 
 // Constants
 // =========
@@ -1036,8 +1040,8 @@ export const compile = (m: Loaded, { book }: Checked, file: string): Compiled =>
   }
   const main = new Function(
     "require",
-    `${Comp.js_lib(book)}\n${Comp.RUNTIME_MAIN}\nreturn (args) => { cli_args = args; return io_run(${Comp.name_id("$", "main")}); };`,
-  )(import.meta.require) as (args: string[]) => number;
+    `return (args, BEND_LINT) => {\n${Comp.js_lib(book)}\n${Comp.RUNTIME_MAIN}\ncli_args = args; return io_run(${Comp.name_id("$", "main")}); };`,
+  )(import.meta.require) as Compiled["main"];
   return { id, want: want as FactFilter | null, main };
 };
 

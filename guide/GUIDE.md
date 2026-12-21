@@ -409,12 +409,10 @@ Every effect in Base is a def whose body is `import "./x.js"` plus a `.c` twin,
 implemented by a host function named after the def, lowercased, dots to
 underscores. You can add your own effects the same way. Only the event loop runs
 them, so proofs, termination and the GPU never touch host code. In the other
-direction, a JS file may `import Game from "./game.bend"` (with `bend2/main.ts`
-preloaded), or from the `./game.mjs` that `-o game.mjs` writes, and call every
-non-IO def, with constructors as `{$: "Name", field: value}` and `Nat` as a
-number. A value crosses without a copy: an `Array`
-argument is the caller's own array, updated in place, so copy it first if you
-keep it.
+direction, JS can `import Game from "./game.bend"` (preload `bend2/main.ts`)
+or import `./game.mjs` to call non-IO defs. Constructors are
+`{$: "Name", field: value}`, a `Nat` is a number. Values cross without a
+copy: an `Array` argument is updated in place, so copy it first if you keep it.
 
 ### Monads
 
@@ -549,7 +547,8 @@ bend file.bend            # check; run main (IO compiled; a value normalized)
 bend file.bend -o file    # compile to a native binary (clang 14+; 19+ with `!`)
 bend file.bend -o file.c  # emit the C source instead
 bend file.bend -o file.js # emit the JS source instead
-bend file.bend -o f.mjs   # emit an ES module of its non-IO defs, for JS to import
+bend file.bend -o f.mjs   # ES module of non-IO defs
+bend file.bend -o f.io.mjs # browser IO: import run from "./f.io.mjs"; await run()
 bend file.bend --verdict  # check; then recheck with the proven BendTT kernel
 bend page.html -o dist    # bundle a web page that imports .bend files
 ./file +RTS --threads 8   # run a native binary on 8 CPU threads

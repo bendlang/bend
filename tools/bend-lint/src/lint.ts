@@ -207,8 +207,6 @@ const HEAD: Record<Severity, string> = {
   hint: "Hint",
 };
 
-const shared = globalThis as typeof globalThis & { BEND_LINT?: Channel };
-
 const OPTIONS = {
   rules: { type: "string", multiple: true },
   fix: { type: "boolean" },
@@ -575,8 +573,8 @@ export function position(span: Span): { start: Position; end: Position } {
 }
 
 // A rule written in Bend: a file built on ./bend/lint.bend (see there). It is
-// checked and compiled once; each run calls its main, while effects.js
-// reaches bend-lint through globalThis.BEND_LINT. Offsets cross as code points.
+// checked and compiled once; each run has its own channel even if an effect
+// yields to another run. Offsets cross as code points.
 export async function bendRule(file: string): Promise<LintRule> {
   const checked = await check(loaded, file, [], new AbortController().signal);
   if (checked.failure !== undefined) {
@@ -586,7 +584,7 @@ export async function bendRule(file: string): Promise<LintRule> {
   return {
     id,
     ...(want === null ? {} : { facts: want }),
-    run: (cx) => {
+    run: async (cx) => {
       const tables = new Map<string, { points: number[]; units: number[] }>();
       const table = (text: string): { points: number[]; units: number[] } => {
         const known = tables.get(text);
@@ -637,7 +635,7 @@ export async function bendRule(file: string): Promise<LintRule> {
       const keep = (t: Type): number => types.push(t) - 1;
       const hold = (n: Node): number => nodes.push(n) - 1;
       const found: Reported[][] = [];
-      shared.BEND_LINT = {
+      const channel: Channel = {
         input: () => {
           const odd = Object.entries(cx.options).find(
             ([, v]) => typeof v === "number" && !(Number.isInteger(v) && v >= 0 && v <= 0xffffffff),
@@ -690,12 +688,7 @@ export async function bendRule(file: string): Promise<LintRule> {
           return f === undefined ? undefined : index.get(f);
         },
       };
-      let code: number;
-      try {
-        code = main([file]);
-      } finally {
-        shared.BEND_LINT = undefined;
-      }
+      const code = await main([file], channel);
       if (code !== 0 || found.length !== 1) {
         throw new Error(
           "rule " +
