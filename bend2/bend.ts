@@ -734,7 +734,11 @@ export function term_higher(tm: LTerm, env: Env = null): HTerm {
       return Ref(tm.k, tm.s, tm.b);
     }
     case "Sub": {
-      return term_higher(tm.f, list_set(env, tm.i, (s?: Span) => term_higher(patt_term(tm.v, s), env)));
+      return term_higher(tm.f, list_set(env, tm.i, (s?: Span) => {
+        const x = term_higher(patt_term(tm.v, s), env);
+        const n = x.$ === "Ctr" ? u32_from_term(x) : null;
+        return n === null ? x : Lit("U32", n, x.s);
+      }));
     }
     case "Let": {
       const b = tm;
