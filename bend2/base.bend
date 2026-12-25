@@ -1115,6 +1115,13 @@ def List.map(~A: Type, ~B: Type, ~f: A -> B, xs: List<A>) -> List<B>:
     case h <> t:
       f(h) <> List.map(~A, ~B, ~f, t)
 
+def List.length.go(a, -A: Kind(a), xs: List<a, A>, acc: Nat) -> Nat:
+  match xs:
+    case Nil{}:
+      acc
+    case h <> t:
+      List.length.go(a, A, t, 1n+acc)
+
 def List.length(a, -A: Kind(a), xs: List<a, A>) -> Nat:
   match xs:
     case Nil{}:
@@ -1370,27 +1377,39 @@ def List.sort.pair(-A: Data, x: A, y: A, le: Bool) -> List<&2, A>:
       [y, x]
 
 # Start with the first pass's sorted pairs, without building singleton runs.
-def List.sort.pairs(~A: Data, ~le: A -> A -> Bool, xs: List<&2, A>) ->
-  List<&2, List<&2, A>>:
+def List.sort.pairs.go(
+  ~A: Data, ~le: A -> A -> Bool, xs: List<&2, A>, acc: List<&2, List<&2, A>>
+) -> List<&2, List<&2, A>>:
   match xs:
     case Nil{}:
-      Nil{}
+      List.reverse(&2, List<&2, A>, acc)
     case x <> Nil{}:
-      [[x]]
+      List.reverse(&2, List<&2, A>, [x] <> acc)
     case +x <> +y <> t:
-      List.sort.pair(A, x, y, le(x, y)) <> List.sort.pairs(~A, ~le, t)
+      List.sort.pairs.go(~A, ~le, t,
+        List.sort.pair(A, x, y, le(x, y)) <> acc)
+
+def List.sort.pairs(~A: Data, ~le: A -> A -> Bool, xs: List<&2, A>) ->
+  List<&2, List<&2, A>>:
+  List.sort.pairs.go(~A, ~le, xs, Nil{})
+
+def List.sort.pass.go(
+  ~A: Data, ~le: A -> A -> Bool, +n: Nat,
+  runs: List<&2, List<&2, A>>, acc: List<&2, List<&2, A>>
+) -> List<&2, List<&2, A>>:
+  match runs:
+    case Nil{}:
+      List.reverse(&2, List<&2, A>, acc)
+    case r <> Nil{}:
+      List.reverse(&2, List<&2, A>, r <> acc)
+    case r1 <> r2 <> rest:
+      List.sort.pass.go(~A, ~le, n, rest,
+        List.merge.go(~A, ~le, n, (Nil{}, r1, r2)) <> acc)
 
 def List.sort.pass(
   ~A: Data, ~le: A -> A -> Bool, +n: Nat, runs: List<&2, List<&2, A>>
 ) -> List<&2, List<&2, A>>:
-  match runs:
-    case Nil{}:
-      Nil{}
-    case r <> Nil{}:
-      [r]
-    case r1 <> r2 <> rest:
-      List.merge.go(~A, ~le, n, (Nil{}, r1, r2))
-        <> List.sort.pass(~A, ~le, n, rest)
+  List.sort.pass.go(~A, ~le, n, runs, Nil{})
 
 def List.sort.go(
   ~A: Data, ~le: A -> A -> Bool, fuel: Nat, +n: Nat, runs: List<&2, List<&2, A>>
@@ -1414,7 +1433,7 @@ def List.sort(~A: Data, ~le: A -> A -> Bool, xs: List<&2, A>) -> List<&2, A>:
       Nil{}
     case h <> t:
       +ys = {h <> t : List<&2, A>}
-      +n = List.length(&2, A, ys)
+      +n = List.length.go(&2, A, ys, 0n)
       List.sort.go(~A, ~le, n, n, List.sort.pairs(~A, ~le, ys))
 
 def List.for_each(
