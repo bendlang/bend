@@ -1,6 +1,8 @@
 export type FormatOptions = {
   tabSize?: number;
   insertSpaces?: boolean;
+  insertFinalNewline?: boolean;
+  trimFinalNewlines?: boolean;
 };
 
 type Token = {
@@ -353,5 +355,13 @@ export function formatBend(source: string, options: FormatOptions = {}): string 
   } catch {
     return source;
   }
-  return formatted;
+  let result = formatted;
+  const eol = endings.some((ending) => ending === "\r\n") ? "\r\n" : "\n";
+  if (options.trimFinalNewlines) {
+    result = result.replace(/(?:\r?\n)+$/, (match) => (match.endsWith("\r\n") ? "\r\n" : "\n"));
+  }
+  if (options.insertFinalNewline && result !== "" && !result.endsWith("\n")) {
+    result += eol;
+  }
+  return result;
 }
