@@ -91,8 +91,33 @@ test("serves formatting over an LSP stdio session", async (context) => {
     newText: "import lib/dep.bend as Dep  # dependency\n\ndef main() -> U32:\n  Dep.answer()",
   }]);
 
-  const shutdown = waitFor(4);
-  send(child, { jsonrpc: "2.0", id: 4, method: "shutdown" });
+  send(child, {
+    jsonrpc: "2.0",
+    method: "textDocument/didOpen",
+    params: { textDocument: {
+      uri: "file:///crlf.bend",
+      languageId: "bend",
+      version: 1,
+      text: "def main()->U32:\r\n    0\r\n\r\n",
+    } },
+  });
+  const trimmed = waitFor(4);
+  send(child, {
+    jsonrpc: "2.0",
+    id: 4,
+    method: "textDocument/formatting",
+    params: {
+      textDocument: { uri: "file:///crlf.bend" },
+      options: { tabSize: 2, insertSpaces: true, insertFinalNewline: true, trimFinalNewlines: true },
+    },
+  });
+  assert.deepEqual((await trimmed).result, [{
+    range: { start: { line: 0, character: 0 }, end: { line: 3, character: 0 } },
+    newText: "def main() -> U32:\r\n  0\r\n",
+  }]);
+
+  const shutdown = waitFor(5);
+  send(child, { jsonrpc: "2.0", id: 5, method: "shutdown" });
   assert.equal((await shutdown).result, null);
   send(child, { jsonrpc: "2.0", method: "exit" });
 });

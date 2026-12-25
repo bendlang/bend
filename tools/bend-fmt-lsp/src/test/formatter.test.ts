@@ -449,3 +449,21 @@ test("preserves body layout across dedents, declarations, and delimiters", { ski
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test("honors insertFinalNewline and trimFinalNewlines preferences including CRLF", () => {
+  assert.equal(formatBend("def main()->U32:\n    0"), "def main() -> U32:\n  0");
+  assert.equal(formatBend("def main()->U32:\n    0", { insertFinalNewline: false }), "def main() -> U32:\n  0");
+  assert.equal(formatBend("def main()->U32:\n    0", { insertFinalNewline: true }), "def main() -> U32:\n  0\n");
+  assert.equal(formatBend("def main()->U32:\r\n    0", { insertFinalNewline: true }), "def main() -> U32:\r\n  0\r\n");
+  assert.equal(formatBend("def main()->U32:\n    0\n\n\n", { trimFinalNewlines: true }), "def main() -> U32:\n  0\n");
+  assert.equal(formatBend("def main()->U32:\r\n    0\r\n\r\n", { trimFinalNewlines: true }), "def main() -> U32:\r\n  0\r\n");
+  assert.equal(
+    formatBend("def main()->U32:\n    0\n  \n\n", { trimFinalNewlines: true, insertFinalNewline: true }),
+    "def main() -> U32:\n  0\n",
+  );
+  assert.equal(
+    formatBend("def main()->U32:\n    0", { trimFinalNewlines: true, insertFinalNewline: true }),
+    "def main() -> U32:\n  0\n",
+  );
+  assert.equal(formatBend("", { insertFinalNewline: true, trimFinalNewlines: true }), "");
+});
