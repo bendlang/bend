@@ -455,6 +455,28 @@ try {
     got_noted.code === 1
     && got_noted.out.includes("--- ./noted.bend ---\n5n\n")
     && got_noted.out.includes("--- ./bad.bend ---\n"));
+  const sec_out = path.join(TMP, "secret_dir");
+  const sec_work = path.join(TMP, "checkup_sec");
+  fs.mkdirSync(sec_out, { recursive: true });
+  fs.mkdirSync(sec_work, { recursive: true });
+  const sec_cred = path.join(sec_out, "credentials");
+  fs.writeFileSync(sec_cred, "CANARY_ck998877 = hunter2\n");
+  fs.writeFileSync(path.join(sec_work, "nonbend.txt"),
+    "def main() -> U32:\n  42\n");
+  fs.symlinkSync(sec_cred, path.join(sec_work, "link.bend"));
+  const sec_checkup = path.join(sec_work, "main.bend");
+  fs.writeFileSync(sec_checkup,
+    "import Base\nimport ../secret_dir/credentials as A\nimport "
+    + sec_cred + " as B\nimport ./link.bend as C\n"
+    + "import ./nonbend.txt as D\ndef main() -> U32:\n  1\n");
+  const got_sec = await bend([sec_checkup, "--checkup"],
+    { BEND_NO_TELEMETRY: "1" });
+  check("--checkup refuses non-.bend and symlinked non-.bend imports: "
+    + got_sec.err,
+    got_sec.code === 1
+    && !got_sec.out.includes("42")
+    && !got_sec.err.includes("CANARY_ck998877")
+    && got_sec.err.includes("an import of a .bend file"));
   const argn = path.join(TMP, "argn.bend");
   fs.writeFileSync(argn, "import Base\nlaw main:\n  IO(Unit)\ndef main():\n"
     + "  do IO<Unit>:\n    xs : List<String> <- IO.args()\n"

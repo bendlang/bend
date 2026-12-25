@@ -350,13 +350,74 @@ async function cli_file(args: string[]): Promise<void> {
   }
 }
 
+// checkup_path validates an import target with book_load's header and path
+// rules before cli_checkup reads or runs it.
+function checkup_path(dir: string, m: RegExpExecArray,
+  al: Record<string, string>): string {
+  const imp = m[1];
+  const alias = m[2];
+  const hub = (s: string): boolean => /^0x[0-9a-f]+\//.test(s);
+  const ok = (s: string, lib: boolean): boolean => hub(s) === lib
+    && /^(\/|(\.\.\/)*)([A-Za-z_][\w-]*\/)*[A-Za-z_][\w-]*$/
+      .test(s.replace(/^0x[0-9a-f]+\//, ""));
+  if (!imp.endsWith(".bend")) {
+    throw "Error:\n- expected : an import of a .bend file\n- observed : '"
+      + imp + "'";
+  }
+  if (alias in al) {
+    throw "Error:\n- expected : a fresh alias (" + alias
+      + " names an earlier import)\n- observed : '" + m[0] + "'";
+  }
+  if (!ok(imp.replace(/^\.\//, "").slice(0, -5), hub(imp))) {
+    throw "Error:\n- expected : an import path of plain names (each starts"
+      + " with a letter or _, then letters, digits, _ and -)\n- observed : '"
+      + imp + "'";
+  }
+  const raw = path.posix.resolve(dir, path.posix.normalize(imp));
+  if (!fs.existsSync(raw)) {
+    throw "Error:\n- message  : no such file: " + raw;
+  }
+  const got = fs.realpathSync(raw);
+  if (!got.endsWith(".bend")) {
+    throw "Error:\n- expected : an import of a .bend file\n- observed : '"
+      + imp + "'";
+  }
+  const bend_lib = path.resolve(process.env.BEND_LIB
+    ?? path.join(os.homedir(), ".bend", "lib"));
+  const lib = fs.existsSync(bend_lib) ? fs.realpathSync(bend_lib) + "/" : "\0";
+  const in_lib = got.startsWith(lib);
+  const sub = (in_lib ? got.slice(lib.length)
+    : path.posix.relative(dir, got)).replace(/\.bend$/, "");
+  if (in_lib && !hub(sub)) {
+    throw "Error:\n- expected : an import on its side of the hub (a hub file"
+      + " imports only hub files, and a local path stays out of the hub's"
+      + " store)\n- observed : '" + imp + "'";
+  }
+  if (!ok(sub, in_lib)) {
+    throw "Error:\n- expected : an import path of plain names (each starts"
+      + " with a letter or _, then letters, digits, _ and -)\n- observed : '"
+      + imp + "' (resolves to '"
+      + (in_lib ? got.slice(lib.length) : path.posix.relative(dir, got))
+      + "')";
+  }
+  al[alias] = sub;
+  return got;
+}
+
 // cli_checkup checks and runs each import of the file alone (Base read
 // once, seeded into every module whose first import is Base, as the loader
 // would read it); one that fails fails it.
 async function cli_checkup(file: string): Promise<void> {
+  if (!fs.existsSync(file)) {
+    cli_say(2, "Error:\n- message  : no such file: " + file + "\n");
+    process.exit(1);
+  }
+  const real = fs.realpathSync(file);
+  const dir = real.slice(0, real.lastIndexOf("/") + 1);
   const base = await book_read(BASE);
+  const al: Record<string, string> = Object.create(null);
   let bad = false;
-  for (const raw of fs.readFileSync(file, "utf8").split("\n")) {
+  for (const raw of fs.readFileSync(real, "utf8").split("\n")) {
     const line = raw.trim();
     if (line === "" || line.startsWith("#")) {
       continue;
@@ -364,16 +425,21 @@ async function cli_checkup(file: string): Promise<void> {
     if (!/^import(\s|$)/.test(line)) {
       break;
     }
-    const m = /^import\s+(\S+)\s+as\s+[A-Za-z_][A-Za-z0-9_]*\s*(?:#.*)?$/
+    const m = /^import\s+(\S+)(?:\s+as\s+([A-Za-z_]\w*))?\s*(?:#.*)?$/
       .exec(line);
-    if (m === null) {
+    if (m === null || (m[2] === undefined && m[1] !== "Base")) {
+      cli_say(2, "Error:\n- expected : an import ('import Base', or"
+        + " 'import <path> as <Name>')\n- observed : '" + line + "'\n");
+      bad = true;
       continue;
     }
-    const at = m[1].startsWith("/") ? m[1]
-      : path.join(path.dirname(file), m[1]);
+    if (m[2] === undefined) {
+      continue;
+    }
     cli_say(1, "--- " + m[1] + " ---\n");
     let code = 1;
     try {
+      const at = checkup_path(dir, m, al);
       const own = /^(?:[\t\r ]*(?:#[^\n]*)?\n)*[\t ]*import Base\s/
         .test(fs.readFileSync(at, "utf8"));
       code = book_run(await book_read(at, own ? base : undefined), [at]);
