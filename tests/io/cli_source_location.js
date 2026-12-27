@@ -7,8 +7,10 @@ function cli_source_location() {
   const cli = bun && Bun.main.startsWith("/$bunfs/") ? [] : [path.resolve("bend2/main.ts")];
   const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "bend-location-"));
   try {
+    const list = path.join(dir, "list.bend");
     const entry = path.join(dir, "main.bend");
     const dep = path.join(dir, "price.bend");
+    fs.writeFileSync(list, "import ./main.bend as Main\n");
     fs.writeFileSync(entry, "import ./price.bend as P\n");
     fs.writeFileSync(dep, "import Base\n\ndef total(cost: U32) -> U32:\n  wrong\n");
     const reports = (args, position, excerpt) => {
@@ -19,11 +21,14 @@ function cli_source_location() {
         && run.stderr.includes("\n--> " + fs.realpathSync(dep) + position + "\n");
     };
     if (!reports([dep], ":4:3", "4>|   wrong")
-      || !reports([entry, "--check-only"], ":4:3", "4>|   wrong")) {
+      || !reports([entry, "--check-only"], ":4:3", "4>|   wrong")
+      || !reports([entry, "--checkup"], ":4:3", "4>|   wrong")
+      || !reports([list, "--checkup"], ":4:3", "4>|   wrong")) {
       return 1;
     }
     fs.writeFileSync(dep, "import Base\nimport ./missing.bend as M\n");
-    if (!reports([entry], ":2:8", "2>| import ./missing.bend as M")) {
+    if (!reports([entry], ":2:8", "2>| import ./missing.bend as M")
+      || !reports([entry, "--checkup"], ":2:8", "2>| import ./missing.bend as M")) {
       return 2;
     }
     // an error in a def with a ~ parameter is in this file, not in Base
