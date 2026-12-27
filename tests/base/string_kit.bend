@@ -14,6 +14,7 @@ def main() -> IO(Unit):
     IO.print(Nat.show(String.length("hello")))
     IO.print(Bool.show(String.is_empty("")))
     IO.print(String.reverse("abc"))
+    IO.print(String.quote("\u{1f} !\"#'A\\z~\u{7f}é\n\0"))
     IO.print(Bool.show(String.is_lt("apple", "banana")))
     IO.print(Bool.show(String.is_ge("b", "apple")))
     IO.print(Bool.show(String.starts_with("hello", "he")))
@@ -51,6 +52,7 @@ def main() -> IO(Unit):
 #|5
 #|True
 #|cba
+#|"\u{1f} !\"#'A\\z~\u{7f}é\n\0"
 #|True
 #|True
 #|True

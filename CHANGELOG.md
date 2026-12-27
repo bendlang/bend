@@ -3,6 +3,11 @@
 Each release names what changed for a user. `bend update` installs the
 latest one; the GitHub release carries the same notes.
 
+## Unreleased
+
+- **`String.quote`** emits ordinary printable ASCII directly, without a
+  temporary string for each character (#2312).
+
 ## 2.0.41 (2026-12-10)
 
 - **CLI errors show the source file, line and column** (PR #2208 by
