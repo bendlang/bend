@@ -2,8 +2,8 @@
 import Base
 
 def renamed(xs: List<Bool>) ->
-  {List.map(~Bool, ~Bool, ~(x => x), xs) ==
-   List.map(~Bool, ~Bool, ~(y => y), xs) : List<Bool>}:
+  {List.map(~&1, ~&1, ~Bool, ~Bool, ~(x => x), xs) ==
+   List.map(~&1, ~&1, ~Bool, ~Bool, ~(y => y), xs) : List<Bool>}:
   {==}
 
 def nested(~f: Bool -> Bool -> Bool, xs: List<Bool>, +b: Bool) -> List<Bool>:
@@ -17,8 +17,9 @@ def renamed_nested(xs: List<Bool>, +b: Bool) ->
   {==}
 
 def renamed_types(xs: List<(Bool -> Bool)>) ->
-  {List.map(~(@x: Bool -> Bool), ~(@x: Bool -> Bool), ~(f => f), xs) ==
-   List.map(~(@y: Bool -> Bool), ~(@y: Bool -> Bool), ~(g => g), xs) : List<(Bool -> Bool)>}:
+  {List.map(~&1, ~&1, ~(@x: Bool -> Bool), ~(@x: Bool -> Bool), ~(f => f), xs) ==
+   List.map(~&1, ~&1, ~(@y: Bool -> Bool), ~(@y: Bool -> Bool), ~(g => g), xs)
+    : List<(Bool -> Bool)>}:
   {==}
 
 # Different variable levels and constructor names must stay distinct.
@@ -31,11 +32,11 @@ def inner() ->
   {==}
 
 def true_value() ->
-  {List.map(~Bool, ~Bool, ~(x => True{}), [False{}]) == [True{}] : List<Bool>}:
+  {List.map(~&1, ~&1, ~Bool, ~Bool, ~(x => True{}), [False{}]) == [True{}] : List<Bool>}:
   {==}
 
 def false_value() ->
-  {List.map(~Bool, ~Bool, ~(x => False{}), [True{}]) == [False{}] : List<Bool>}:
+  {List.map(~&1, ~&1, ~Bool, ~Bool, ~(x => False{}), [True{}]) == [False{}] : List<Bool>}:
   {==}
 
 #|ALL PROOFS CHECK

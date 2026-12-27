@@ -989,7 +989,8 @@ not a variable, so a program may call a definition any number of
 times. Second, a _template_ parameter, written `~f`, is replaced by its
 argument at compile time. The base library's `List.map` takes its
 function this way. A template argument must be closed, so the checker
-rejects `List.map(~(x => (x + k : U32)), xs)` when `k` is a parameter.
+rejects `List.map(~&1, ~&1, ~U32, ~U32, ~(x => (x + k : U32)), xs)`
+when `k` is a parameter.
 Third, the loop can be its own definition, with the captured value as a
 copyable parameter:
 
