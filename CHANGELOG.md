@@ -3,6 +3,13 @@
 Each release names what changed for a user. `bend update` installs the
 latest one; the GitHub release carries the same notes.
 
+## Unreleased
+
+- **`List.map` takes the input and output quantities** (#1994). For affine
+  lists, change `List.map(~A, ~B, ~f, xs)` to
+  `List.map(~&1, ~&1, ~A, ~B, ~f, xs)`. Use `~&2` for either list when
+  its elements are `Data` and the list is reusable.
+
 ## 2.0.41 (2026-12-10)
 
 - **CLI errors show the source file, line and column** (PR #2208 by
