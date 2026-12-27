@@ -7,7 +7,7 @@ function file_close(file) {
     fs.closeSync(file);
   } catch (e) {
   }
-  io_file_append.delete(file);
+  io_files.delete(file);
   return { $: CID(Unit) };
 }
 

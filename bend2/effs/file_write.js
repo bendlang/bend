@@ -36,7 +36,7 @@ function file_write_bytes(file, data, k) {
 // the fd, as C does, after the handles File.open made with "a". A host
 // without bun:ffi (node) can't ask, and knows only those.
 function file_appends(file) {
-  if (io_file_append.has(file)) {
+  if (io_files.get(file)?.mode === "a") {
     return true;
   }
   try {
