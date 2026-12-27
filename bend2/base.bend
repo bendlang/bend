@@ -2060,10 +2060,11 @@ def F32.max(a: F32, b: F32) -> F32:
 def F32.clamp(x: F32, lo: F32, hi: F32) -> F32:
   F32.min(F32.max(x, lo), hi)
 
-# At t = 0 and t = 1 return that endpoint as is, keeping signed zero and never
-# multiplying the other one (an infinite endpoint would give NaN). Between them
-# the weighted sum avoids overflowing b - a for finite endpoints of opposite
-# signs.
+# At t = 0 and t = 1 keep that endpoint, including its signed zero.
+# Identical finite endpoints are constant for finite t. Between finite
+# endpoints of the same sign, use a + t * (b - a) to avoid rounding two
+# weights. Keep the weighted sum for opposite signs (b - a can overflow),
+# nonfinite inputs and extrapolation (t * (b - a) can overflow).
 def F32.lerp(a: F32, b: F32, t: F32) -> F32:
   match t:
     case F32{+z}:
@@ -2076,12 +2077,44 @@ def F32.lerp.zero(a: F32, b: F32, +t: F32, zero: Bool) -> F32:
     case False{}:
       F32.lerp.one(a, b, t, F32.is_eq(t, 1.0))
 
-def F32.lerp.one(a: F32, b: F32, +t: F32, one: Bool) -> F32:
+def F32.lerp.one(+a: F32, +b: F32, +t: F32, one: Bool) -> F32:
   match one:
     case True{}:
       b
     case False{}:
-      F32.add(F32.mul(a, F32.sub(1.0, t)), F32.mul(b, t))
+      +limit = {3.4028234663852886e38 : F32}
+      +finite = F32.is_le(F32.abs(a), limit) && F32.is_le(F32.abs(b), limit)
+      F32.lerp.step(a, b, t, finite, F32.is_eq(a, b))
+
+def F32.lerp.step(+a: F32, +b: F32, +t: F32, finite: Bool, equal: Bool) -> F32:
+  match finite equal:
+    case True{} True{}:
+      # Mixed signed zeros compare equal but are not constant endpoints.
+      +same = U32.is_eq(F32.bits(a), F32.bits(b))
+      F32.lerp.constant(a, b, t, same && F32.is_le(F32.abs(t), 3.4028234663852886e38))
+    case True{} False{}:
+      +same = (F32.is_gt(a, 0.0) && F32.is_gt(b, 0.0))
+        || (F32.is_lt(a, 0.0) && F32.is_lt(b, 0.0))
+      F32.lerp.direct(a, b, t, same && F32.is_gt(t, 0.0) && F32.is_lt(t, 1.0))
+    case False{} _:
+      F32.lerp.mix(a, b, t)
+
+def F32.lerp.constant(a: F32, b: F32, t: F32, keep: Bool) -> F32:
+  match keep:
+    case True{}:
+      a
+    case False{}:
+      F32.lerp.mix(a, b, t)
+
+def F32.lerp.direct(+a: F32, b: F32, t: F32, direct: Bool) -> F32:
+  match direct:
+    case True{}:
+      F32.add(a, F32.mul(t, F32.sub(b, a)))
+    case False{}:
+      F32.lerp.mix(a, b, t)
+
+def F32.lerp.mix(a: F32, b: F32, +t: F32) -> F32:
+  F32.add(F32.mul(a, F32.sub(1.0, t)), F32.mul(b, t))
 
 def F32.square(a: F32) -> F32:
   match a:
