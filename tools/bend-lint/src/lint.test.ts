@@ -1438,9 +1438,11 @@ describe("options", () => {
     await expect(messages({ rules: { "test/echo": { severity: "loud" } } })).rejects.toThrow(
       /severity must be one of/,
     );
-    await expect(messages({ rules: { "test/echo": 4 } })).rejects.toThrow(
-      /must be "off" or an object/,
-    );
+    for (const override of [4, []]) {
+      await expect(messages({ rules: { "test/echo": override } })).rejects.toThrow(
+        /test\/echo must be "off" or an object/,
+      );
+    }
   });
 
   test("bend-lint.json is found in the file's folder or above it", async () => {
@@ -2054,6 +2056,17 @@ describe("cli", () => {
       status: 2,
       stderr: expect.stringContaining("must export a named `config` object"),
     });
+  });
+
+  test("a malformed rules map fails even when no rules are loaded", () => {
+    for (const rules of [[], null, false]) {
+      const config = fixture("bad_rules.json", JSON.stringify({ rules }));
+      expect(run(input, "--config", config, "--json")).toMatchObject({
+        status: 2,
+        stdout: "",
+        stderr: expect.stringContaining("`rules` must be an object"),
+      });
+    }
   });
 
   test("--fix writes only the linted file, and prints findings when fixes clash", () => {
