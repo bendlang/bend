@@ -4,9 +4,10 @@
 // read(2) answers what is there, not what was asked: a pipe, a terminal
 // and a short read all stop before max. Fill the buffer or reach EOF, so
 // a caller that asked for n bytes gets n unless the file ends first; a
-// line stops after its '\n', read a byte at a time so nothing past it
-// leaves the file. An error after some bytes answers them (a pipe has
-// already given them up). Bun's readSync skips the syscall for 0 bytes,
+// line stops after '\n'. Read ahead only for read-only regular files:
+// Node has no seek to undo prefetch before a write on a writable handle.
+// Pipes still read a byte at a time, so closing can't swallow later lines.
+// An error after some bytes returns those bytes. Bun skips 0-byte readSync,
 // so a 0-byte read goes through readvSync and fails on a bad handle as C
 // does; neither needs bun:ffi, which node lacks.
 // max is a cap, not a size: the buffer starts at what a regular file holds
@@ -25,23 +26,50 @@ function file_read_room(fs, file, len, line, offset) {
   return Math.max(Math.min(len, room), 1);
 }
 
+function file_read_line_buffer(fs, file) {
+  try {
+    if (!fs.fstatSync(file).isFile()) return null;
+  } catch {
+    return null;
+  }
+  return { data: Buffer.allocUnsafe(16384), head: 0, tail: 0 };
+}
+
+function file_read_grow(b, len) {
+  const next = new Uint8Array(Math.min(len, b.length * 2));
+  next.set(b);
+  return next;
+}
+
 function file_read_with(file, max, offset, pack, line = false) {
   const fs = require("fs");
   const len = Math.min(max, 2147483647);
-  let b = new Uint8Array(file_read_room(fs, file, len, line, offset));
+  const handle = offset === null && len > 0 ? io_files.get(file) : null;
+  if (line && handle?.mode === "r" && handle.ahead === undefined) {
+    handle.ahead = file_read_line_buffer(fs, file);
+  }
+  const ahead = handle?.ahead;
+  let b;
   let got = 0;
-  do {
-    if (got === b.length) {
-      const c = new Uint8Array(Math.min(len, b.length * 2));
-      c.set(b);
-      b = c;
+  for (;;) {
+    const buffered = ahead && (line || ahead.head < ahead.tail);
+    if (!buffered) {
+      b ??= new Uint8Array(file_read_room(fs, file, len, line, offset));
+      if (got === b.length) b = file_read_grow(b, len);
     }
-    const want = line && got < len ? 1 : Math.min(b.length, len) - got;
     let n;
     try {
-      const at = offset === null ? null : offset + got;
-      n = want === 0 ? fs.readvSync(file, [b.subarray(0, 0)], at)
-        : fs.readSync(file, b, got, want, at);
+      if (buffered) {
+        if (ahead.head === ahead.tail) {
+          ahead.tail = fs.readSync(file, ahead.data, 0, ahead.data.length, null);
+          ahead.head = 0;
+        }
+      } else {
+        const want = line && got < len ? 1 : Math.min(b.length, len) - got;
+        const at = offset === null ? null : offset + got;
+        n = want === 0 ? fs.readvSync(file, [b.subarray(0, 0)], at)
+          : fs.readSync(file, b, got, want, at);
+      }
     } catch (e) {
       // libuv retries EINTR for most calls, but not for read
       if (Math.abs(e.errno) === 4) {
@@ -52,11 +80,24 @@ function file_read_with(file, max, offset, pack, line = false) {
       }
       break;
     }
-    if (n === 0) {
-      break;
+    if (buffered) {
+      const end = Math.min(ahead.tail, ahead.head + len - got);
+      const chunk = ahead.data.subarray(ahead.head, end);
+      const nl = line ? chunk.indexOf(10) : -1;
+      n = nl < 0 ? chunk.length : nl + 1;
+      ahead.head += n;
+      // A whole answer in the buffer needs no copy. Across a refill,
+      // assemble bytes first so a split UTF-8 character decodes once.
+      if (got === 0 && (nl >= 0 || n === len || n === 0)) {
+        return io_tup(file, io_done(pack(chunk, n)));
+      }
+      b ??= new Uint8Array(file_read_room(fs, file, len, line, offset));
+      if (got + n > b.length) b = file_read_grow(b, len);
+      b.set(n === chunk.length ? chunk : chunk.subarray(0, n), got);
     }
     got += n;
-  } while (got < len && !(line && b[got - 1] === 10));
+    if (n === 0 || got === len || (line && b[got - 1] === 10)) break;
+  }
   return io_tup(file, io_done(pack(b, got)));
 }
 

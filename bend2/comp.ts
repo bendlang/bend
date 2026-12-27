@@ -6106,7 +6106,7 @@ function run_lib(f, n) {
 // ======
 
 const $0eff = Object.create(null);
-const io_file_append = new Set();
+const io_files = new Map();
 
 function io_eff(k, run) {
   if (arguments.length > 2) {
