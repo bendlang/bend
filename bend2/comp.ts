@@ -4274,17 +4274,15 @@ INLINE Term task_deliver(DEV u64* H, Term cont, u32 idx, THR Term* v, u32 n) {
   return 0;
 }
 
+// Once its last fork is pushed, a join may run and its node be reused.
 INLINE void task_deal(DEV u64* H, Term join, u32 base, u32 stride, TG u32* cur) {
-  u64 loc = term_loc(join);
-  u32 ar  = fid_arity(term_aux(join));
-  u32 g   = 0;
-  if (stride == 0) {
-    g = a32_add(a32_at(H, H_CURSOR), (u32)H[loc + ar + 1]);
-  }
-  for (u32 i = 0; i < ar; i += 1) {
-    Term k = H[loc + i];
+  u32 n = (u32)H[task_tail(join) + 1];
+  u32 g = stride == 0 ? a32_add(a32_at(H, H_CURSOR), n) : 0;
+  for (u64 at = term_loc(join); n != 0; at += 1) {
+    Term k = H[at];
     if (term_tag(k) == TAG_TSK) {
-      H[loc + i] = TERM_HOLE;
+      n -= 1;
+      H[at] = TERM_HOLE;
       ring_push(H, stride != 0 ? ring_pick(base, stride, cur)
         : ring_flip(g & (u32)(LANES - 1)), k);
       g += 1;
