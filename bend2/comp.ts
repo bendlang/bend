@@ -1749,7 +1749,7 @@ function main_pure(book: Bend.Book, whole = false): Bend.Book {
         free(fields.get(v.i)![2], ms), v) : v);
     return [...ms].sort((a, b) => a - b);
   };
-  const v = (m: number) => "v" + (m - MARK);
+  const v = (m: number) => al + "v" + (m - MARK);
   const sub = (t: HTerm, env: Bend.List<HTerm>) =>
     Bend.term_higher(Bend.term_lower(t), env);
   const words: Record<Name, string> = Object.setPrototypeOf({
