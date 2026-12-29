@@ -81,9 +81,13 @@ function bundle_inline() {
       const result = run(path.resolve(out, src));
       if (result.status !== 0 || result.stdout.trim() !== "42") return 10;
     }
-    put('bad"name.html', '<script type="module">\nconst x = ;\n</script>\n');
-    const quoted = build('bad"name.html');
-    if (quoted.status !== 1 || !quoted.stderr.includes('bad"name.html:2:11')) return 11;
+    for (const page of ['bad"name.html', 'price$&.html']) {
+      put(page, '<script type="module">\nconst x = ;\n</script>\n');
+      const result = build(page);
+      if (result.status !== 1 || !result.stderr.includes(page + ":2:11")) {
+        return 11;
+      }
+    }
     put(".external.html.bend-inline-99.js", "const broken = ;\n");
     put("external.html", '<script type="module" src="./.external.html.bend-inline-99.js"></script>\n');
     const external = build("external.html");
