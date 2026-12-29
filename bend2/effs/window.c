@@ -582,6 +582,7 @@ static inline void window_send(NSEvent* ev) {
   u64            full_due;
 #endif
   NSString*      marked;
+  NSMutableDictionary* codes;
   NSMutableArray* held;
   BOOL           other;
 }
@@ -683,8 +684,21 @@ static inline void window_send(NSEvent* ev) {
   return s.length > 0 ? [s characterAtIndex:0] : 65536 + ev.keyCode;
 }
 
+// The same key can read as ! when pressed and 1 after Shift goes up.
+// Keep its first code for its repeats and release.
 - (void)key:(NSEvent*)ev down:(BOOL)down {
-  window_push(&q, CID(Key), [self code:ev], down, 0, 0);
+  NSNumber* key  = @(ev.keyCode);
+  NSNumber* code = codes[key];
+  if (code == nil) {
+    if (!down) {
+      return;
+    }
+    code = @([self code:ev]);
+    codes[key] = code;
+  } else if (!down) {
+    [codes removeObjectForKey:key];
+  }
+  window_push(&q, CID(Key), code.unsignedIntValue, down, 0, 0);
 }
 
 // Whether the program has been told that the key is down.
@@ -707,7 +721,8 @@ static inline void window_send(NSEvent* ev) {
   u64 now = ev.modifierFlags;
   if (now & NSEventModifierFlagCommand) {
     u32  told[4], n = 0;
-    bool again = ev.isARepeat && [self held:[self code:ev]];
+    NSNumber* code = codes[@(ev.keyCode)];
+    bool again = ev.isARepeat && code != nil && [self held:code.unsignedIntValue];
     for (u32 i = 0; i < 8 && !again; i += 2) {
       if ((now & WIN_MODS[i / 2]) && ![self held:65536 + WIN_MOD_KEYS[i]]
         && ![self held:65536 + WIN_MOD_KEYS[i + 1]]) {
@@ -975,6 +990,7 @@ static inline void window_send(NSEvent* ev) {
 
 - (void)windowDidResignKey:(NSNotification*)note {
   [self setGrab:NO];
+  [codes removeAllObjects];
   window_focus(&q, false);
 }
 
@@ -1149,6 +1165,7 @@ static u32 window_make(const char* title, u32 w, u32 h, intptr_t* out,
     win.title = [NSString stringWithUTF8String:title];
     [win setContentSize:NSMakeSize(w, h)];
     BendView* view = [[BendView alloc] initWithFrame:win.contentLayoutRect];
+    view->codes = [NSMutableDictionary new];
     view->draw_size = CGSizeMake(w, h);
     view->points = CGSizeMake(w, h);
     view->per_point = 1;
