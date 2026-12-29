@@ -68,6 +68,15 @@ Term feed_run(Env e, Term* f, IoWork* w) {
       NSEventModifierFlagCommand));
     return io_tup(e, f[0], (Term)1);
   }
+  if (step == 9) {
+    u64 cmd = NSEventModifierFlagCommand;
+    window_send(command_key(win, NSEventTypeKeyDown, @"!", 18,
+      cmd | NSEventModifierFlagShift));
+    window_send(command_key(win, NSEventTypeKeyDown, @"1", 18, cmd | 0x1000000));
+    window_send(command_key(win, NSEventTypeKeyUp, @"1", 18, cmd));
+    command_press(win, @"1", 18);
+    return io_tup(e, f[0], (Term)1);
+  }
   if (step == 8) {
     window_send(command_key(win, NSEventTypeKeyDown, @"v", 9,
       NSEventModifierFlagCommand | 0x110));
