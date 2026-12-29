@@ -697,7 +697,7 @@ async function cli_bundle(page: string, dir: string): Promise<void> {
   } catch (e) {
     let message = book_err(e);
     for (const [id, mod] of code) {
-      message = message.replaceAll(id + ":", mod.page + ":");
+      message = message.replaceAll(id + ":", () => mod.page + ":");
     }
     throw message;
   }
