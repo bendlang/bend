@@ -105,7 +105,13 @@ function process_run_now(program, args, input, maxOutput, timeoutMs) {
   }
   const { worker, port, flag, receive } = process_worker;
   Atomics.store(flag, 0, 0);
-  worker.postMessage({ argv, input: io_bytes(input), env: { ...process.env },
+  // Bun reads a few names, such as TZ, as undefined when it inherited them
+  // empty, and spawn would drop those.
+  const env = { ...process.env };
+  for (const k in env) {
+    env[k] ??= "";
+  }
+  worker.postMessage({ argv, input: io_bytes(input), env,
     max: maxOutput, ms: timeoutMs });
   if (Atomics.wait(flag, 0, 0, timeoutMs + 1000) === "timed-out") {
     worker.terminate();
