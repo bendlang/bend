@@ -42,6 +42,7 @@ const USAGE = [
   ["bend <file.bend> -o <out>", "build a binary, or C, JS, .mjs or BendTT by extension"],
   ["bend <file.bend> --check-only", "check the file and its imports; run nothing"],
   ["bend <file.bend> --verdict", "check it, then recheck it with the proven kernel"],
+  ["bend <file.bend> --check-only --assume", "check it, taking each law with no proof as given"],
   ["bend <file.bend> --publish [<name>@<version>]", "publish the file and its imports; a name needs login"],
   ["bend link <name>@<version> 0x<hash>", "name a package already on the hub"],
   ["bend login", "log in to BendAI for --publish <name>@…"],
@@ -243,6 +244,7 @@ async function cli_file(args: string[]): Promise<void> {
   let file: string | undefined;
   let only = false;
   let verdict = false;
+  let assume = false;
   let checkup = false;
   let publish = false;
   let named: string | undefined;
@@ -254,6 +256,8 @@ async function cli_file(args: string[]): Promise<void> {
       only = true;
     } else if (a === "--verdict") {
       verdict = true;
+    } else if (a === "--assume") {
+      assume = true;
     } else if (a === "--checkup") {
       checkup = true;
     } else if (a === "--publish") {
@@ -287,6 +291,9 @@ async function cli_file(args: string[]): Promise<void> {
   if (publish && (outs.length !== 0 || only || verdict || checkup)) {
     cli_fail("--publish takes no other option");
   }
+  if (assume && !only) {
+    cli_fail("--assume goes with --check-only: the kernel takes no assumption");
+  }
   if ((only || verdict) && (outs.length !== 0 || checkup || (only && verdict))) {
     cli_fail((verdict ? "--verdict" : "--check-only") + " takes no other option");
   }
@@ -309,7 +316,7 @@ async function cli_file(args: string[]): Promise<void> {
     if (checkup) {
       return await cli_checkup(file);
     }
-    const book = await book_read(file, undefined, seen);
+    const book = await book_read(file, undefined, seen, assume);
     if (only || verdict) {
       process.exitCode = cli_verdict(book, verdict);
       return;
@@ -986,7 +993,10 @@ function cli_verdict(book: Bend.Book, kernel: boolean): number {
     cli_say(2, FAIL + "\n" + why + "\n" + MISMATCH + "\n");
     return 1;
   }
-  cli_say(1, PASS + "\n" + (kernel ? "" : HINT + "\n"));
+  const given = GIVEN.get(book) ?? [];
+  cli_say(1, PASS + "\n" + (given.length === 0 ? "" : "Assuming " + String(given.length)
+    + " law" + (given.length === 1 ? "" : "s") + " with no proof: "
+    + given.map(Bend.name_key).join(", ") + "\n") + (kernel ? "" : HINT + "\n"));
   return 0;
 }
 
@@ -1087,8 +1097,12 @@ function cli_fail(msg: string): never {
 // Book
 // ====
 
+// with assume, a law with no proof is given: checked as a statement, used as
+// base's native laws are, counted as no TODO, and named under PASS
+const GIVEN = new WeakMap<Bend.Book, string[]>();
+
 async function book_read(file: string, base?: Bend.Book,
-  seen = new Map<string, string | null>()): Promise<Bend.Book> {
+  seen = new Map<string, string | null>(), assume = false): Promise<Bend.Book> {
   const book = base === undefined ? Bend.book_nil() : book_seed(base);
   if (base !== undefined) {
     seen.set(BASE, "");
@@ -1100,6 +1114,12 @@ async function book_read(file: string, base?: Bend.Book,
       && !seen.has(fs.realpathSync(laws))) {
       throw "Error: PROOF.bend must import ./LAWS.bend";
     }
+    const given = [...new Set(assume ? book.order : [])].filter((k) => {
+      const t = book.tlds[k];
+      return t.$ === "Def" && t.v === null && t.i === undefined && t.b !== true && t.u !== true;
+    });
+    given.forEach((k) => { book.tlds[k].b = true; });
+    GIVEN.set(book, given);
     Bend.book_valid(book, base?.order.length ?? 0);
     if (book.hols > 0) {
       throw "Error: " + String(book.hols) + " TODO" + (book.hols === 1 ? "" : "s")
